@@ -5,6 +5,7 @@
 - **9Router**: Original local AI routing gateway and Next.js/open-sse engine.
   - Repository: [https://github.com/9router/9router](https://github.com/9router/9router)
   - License: MIT
+  - Dashboard web assets (React/Vite build) diambil dari [SyaPratama/9router-rust](https://github.com/SyaPratama/9router-rust) `src/web/assets` (MIT), dipakai apa adanya.
 
 - **Headroom Labs**: Context compression algorithms and CCR (Compress-Cache-Retrieve) architecture.
   - Repository: [https://github.com/headroomlabs-ai/headroom](https://github.com/headroomlabs-ai/headroom)

@@ -7,3 +7,11 @@ node_modules
 
 # Dokumentasi kerja — lokal saja, jangan di-push
 /docs
+
+# Brief wajib AI agent — lokal saja, jangan pernah di-push
+/AGENTS.md
+/CLAUDE.md
+
+# Bundle dashboard 9Router asli diambil saat build CI (scripts/fetch-9router-dashboard.sh)
+# karena berisi kredensial OAuth publik upstream yang diblok push protection.
+/src-tauri/router9/src/web/assets/dashboard.js

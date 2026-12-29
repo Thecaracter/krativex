@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 mod gateway;
+mod updater;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ChatMessage {
@@ -130,6 +131,7 @@ fn greet(name: &str) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_android_installer::init())
         .invoke_handler(tauri::generate_handler![
             chat,
             greet,
@@ -137,7 +139,10 @@ pub fn run() {
             gateway::gateway_restart,
             gateway::gateway_chat,
             gateway::gateway_combos,
-            gateway::import_router_db
+            gateway::import_router_db,
+            updater::update_check,
+            updater::update_download,
+            updater::update_install
         ])
         .setup(|app| {
             // Nyalakan mesin router9 di background saat app dibuka.

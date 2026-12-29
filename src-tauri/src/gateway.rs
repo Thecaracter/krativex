@@ -28,6 +28,31 @@ pub fn db_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(db_dir.join("db.sqlite"))
 }
 
+/// Matikan requireLogin + requireApiKey di settings router9.
+/// Gateway cuma listen di 127.0.0.1 (di dalam HP), jadi dashboard lokal
+/// tidak perlu login yang butuh env INITIAL_PASSWORD.
+fn ensure_local_settings(conn: &rusqlite::Connection) -> Result<(), String> {
+    let settings = conn
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap_or_else(|_| "{}".to_string());
+    let mut s: serde_json::Value =
+        serde_json::from_str(&settings).unwrap_or_else(|_| serde_json::json!({}));
+    let obj = s
+        .as_object_mut()
+        .ok_or("settings router9 bukan object JSON")?;
+    obj.insert("requireApiKey".into(), serde_json::json!(false));
+    obj.insert("requireLogin".into(), serde_json::json!(false));
+    let json = serde_json::to_string(&s).map_err(|e| e.to_string())?;
+    conn.execute(
+        "INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        rusqlite::params![json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Start the embedded gateway. Idempotent-ish: stop dulu kalau sudah jalan.
 pub async fn start(app: &tauri::AppHandle) -> Result<u16, String> {
     stop().await;
@@ -37,6 +62,9 @@ pub async fn start(app: &tauri::AppHandle) -> Result<u16, String> {
         router9::db::init_pool(&path).map_err(|e| format!("init db gagal: {}", e))?;
     if let Ok(conn) = pool.get() {
         router9::db::migrate(&conn).map_err(|e| format!("migrasi db gagal: {}", e))?;
+        // Krativex: gateway hanya listen di 127.0.0.1 dalam HP (single-user),
+        // jadi dashboard 9router harus bisa dibuka tanpa login/API key.
+        ensure_local_settings(&conn)?;
     }
 
     let engine = Arc::new(router9::routing::RoutingEngine::new(pool));
@@ -297,23 +325,7 @@ pub async fn import_router_db(
         }
 
         // 2) Matikan kebutuhan API key + login (gateway cuma localhost di HP)
-        let settings = conn
-            .query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
-                r.get::<_, String>(0)
-            })
-            .unwrap_or_else(|_| "{}".to_string());
-        let mut s: serde_json::Value =
-            serde_json::from_str(&settings).unwrap_or_else(|_| serde_json::json!({}));
-        if let Some(obj) = s.as_object_mut() {
-            obj.insert("requireApiKey".into(), serde_json::json!(false));
-            obj.insert("requireLogin".into(), serde_json::json!(false));
-        }
-        let settings_json = serde_json::to_string(&s).map_err(|e| e.to_string())?;
-        conn.execute(
-            "INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            rusqlite::params![settings_json],
-        )
-        .map_err(|e| e.to_string())?;
+        ensure_local_settings(&conn)?;
 
         // 3) Daftar combo
         let mut combos = Vec::new();

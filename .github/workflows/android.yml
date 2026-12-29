@@ -7,6 +7,7 @@ on:
     paths:
       - "src-tauri/**"
       - "ui/**"
+      - "scripts/**"
       - ".github/workflows/android.yml"
       - "app-icon.*"
 
@@ -15,6 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Ambil dashboard.js 9Router asli (upstream pinned + SHA-256)
+        run: bash scripts/fetch-9router-dashboard.sh
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -51,6 +55,86 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+
+      - name: Patch Android (safe area + akses localhost dashboard)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1) Safe area: WebView Android < 140 melaporkan env(safe-area-inset-*) = 0
+          #    walau Tauri menggambar edge-to-edge. Inset status bar/nav/notch dipasang native.
+          mains = list(Path("src-tauri/gen/android/app/src/main/java").rglob("MainActivity.kt"))
+          if len(mains) != 1:
+              raise SystemExit(f"MainActivity.kt tidak unik: {mains}")
+          p = mains[0]
+          s = p.read_text()
+          if "KrativexInsets" in s:
+              print("MainActivity.kt: sudah ada patch safe area")
+          else:
+              anchor = "import android.os.Bundle"
+              if anchor not in s:
+                  raise SystemExit("marker import Bundle tidak ketemu di MainActivity.kt")
+              extra = (
+                  "import android.graphics.Color\n"
+                  "import android.view.ViewGroup\n"
+                  "import androidx.core.view.ViewCompat\n"
+                  "import androidx.core.view.WindowCompat\n"
+                  "import androidx.core.view.WindowInsetsCompat"
+              )
+              s = s.replace(anchor, anchor + "\n" + extra, 1)
+              needle = "    super.onCreate(savedInstanceState)"
+              if needle not in s:
+                  raise SystemExit("marker super.onCreate tidak ketemu di MainActivity.kt")
+              block = """
+              // KrativexInsets: WebView Android < 140 melaporkan env(safe-area-inset-*) = 0
+              // walau app digambar edge-to-edge; inset status bar/nav/notch dipasang native.
+              val content = findViewById<ViewGroup>(android.R.id.content)
+              content.setBackgroundColor(Color.parseColor("#111318"))
+              ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+                val bars = insets.getInsets(
+                  WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                insets
+              }
+              val controller = WindowCompat.getInsetsController(window, content)
+              controller.setAppearanceLightStatusBars(false)
+              controller.setAppearanceLightNavigationBars(false)
+              ViewCompat.requestApplyInsets(content)"""
+              s = s.replace(needle, needle + "\n" + block, 1)
+              p.write_text(s)
+              print("MainActivity.kt: safe area + ikon status bar terang dipatch")
+
+          # 2) Cleartext hanya untuk 127.0.0.1/localhost supaya iframe dashboard 9Router
+          #    (http://127.0.0.1:20128/dashboard) bisa dimuat WebView. Domain lain tetap HTTPS.
+          xml_dir = Path("src-tauri/gen/android/app/src/main/res/xml")
+          xml_dir.mkdir(parents=True, exist_ok=True)
+          (xml_dir / "network_security_config.xml").write_text(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<network-security-config>\n'
+              '    <base-config cleartextTrafficPermitted="false" />\n'
+              '    <domain-config cleartextTrafficPermitted="true">\n'
+              '        <domain includeSubdomains="false">127.0.0.1</domain>\n'
+              '        <domain includeSubdomains="false">localhost</domain>\n'
+              '    </domain-config>\n'
+              '</network-security-config>\n'
+          )
+          manifest = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
+          m = manifest.read_text()
+          if "networkSecurityConfig" in m:
+              print("AndroidManifest.xml: sudah ada networkSecurityConfig")
+          else:
+              if "<application" not in m:
+                  raise SystemExit("marker <application> tidak ketemu di AndroidManifest.xml")
+              m = m.replace(
+                  "<application",
+                  '<application\n        android:networkSecurityConfig="@xml/network_security_config"',
+                  1,
+              )
+              manifest.write_text(m)
+              print("AndroidManifest.xml: networkSecurityConfig localhost dipatch")
+          PY
 
       - name: Setup Android signing (keystore rilis dari GitHub Secrets)
         env:
@@ -111,23 +195,37 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
 
-      - name: Cek hasil APK + tanda tangan
+      - name: Cek hasil APK + tanda tangan + checksum
         run: |
+          set -euo pipefail
           echo "=== DAFTAR APK ==="
           find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec ls -lh {} \;
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
           echo "apksigner: $APKSIGNER"
           for f in $(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"); do
             echo "--- $f"
-            "$APKSIGNER" verify --verbose "$f" 2>&1 | grep -E "Verifies|Verified using|DOES NOT VERIFY" || true
+            OUT=$("$APKSIGNER" verify --verbose "$f" 2>&1)
+            echo "$OUT" | grep -E "Verifies|Verified using|DOES NOT VERIFY" || true
+            if ! echo "$OUT" | grep -q "Verifies"; then
+              echo "APK TIDAK TERVERIFIKASI: $f"
+              exit 1
+            fi
           done
+          mkdir -p dist
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "app-universal-release.apk" | head -1)
+          if [ -z "$APK" ]; then echo "APK universal release tidak ditemukan"; exit 1; fi
+          cp "$APK" dist/app-universal-release.apk
+          (cd dist && sha256sum app-universal-release.apk > app-universal-release.apk.sha256)
+          echo "=== CHECKSUM ==="
+          cat dist/app-universal-release.apk.sha256
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: krativex-apk
           path: |
-            src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+            dist/app-universal-release.apk
+            dist/app-universal-release.apk.sha256
           if-no-files-found: error
 
   emulator-test:
@@ -150,7 +248,7 @@ jobs:
       - name: Install emulator system libraries
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2t64 || sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2
+          sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2t64 python3-pil || sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2 python3-pil
 
       - name: Fix KVM permissions
         run: |
@@ -195,7 +293,11 @@ jobs:
           # APK universal berisi x86_64 juga (untuk emulator) — ambil satu saja.
           APK_PATH=$(find apk -name "*.apk" | head -1)
           if [ -z "$APK_PATH" ]; then echo "TIDAK ADA APK di artifact"; exit 1; fi
+          SHA_PATH=$(find apk -name "*.sha256" | head -1)
+          if [ -z "$SHA_PATH" ]; then echo "TIDAK ADA CHECKSUM di artifact"; exit 1; fi
           echo "PAKAI: $APK_PATH"
+          echo "=== VERIFIKASI CHECKSUM ARTIFACT ==="
+          (cd "$(dirname "$APK_PATH")" && sha256sum -c "$(basename "$SHA_PATH")")
           "$ADB" install -r "$APK_PATH" || "$ADB" install "$APK_PATH"
           echo "=== LAUNCH ==="
           "$ADB" shell monkey -p com.krativex.app -c android.intent.category.LAUNCHER 1 || "$ADB" shell am start -n com.krativex.app/.MainActivity
@@ -207,17 +309,111 @@ jobs:
               alive=1; echo "APP_ALIVE (setelah $((i*5)) detik)"; break
             fi
           done
-          sleep 5
-          "$ADB" exec-out screencap -p > shots/01-home.png
-          "$ADB" logcat -d > shots/logcat.txt || true
           if [ "$alive" != "1" ]; then
+            "$ADB" logcat -d > shots/logcat.txt || true
             echo "APP_DEAD - lihat shots/logcat.txt"
             exit 1
           fi
-          "$ADB" shell input tap 1010 130
-          sleep 3
-          "$ADB" exec-out screencap -p > shots/02-after-tap.png
+          sleep 6
+          "$ADB" exec-out screencap -p > shots/01-home.png
           "$ADB" logcat -d > shots/logcat.txt || true
+
+          echo "=== CEK GATEWAY + DASHBOARD 9ROUTER (adb forward) ==="
+          "$ADB" forward tcp:20128 tcp:20128
+          curl -fsS http://127.0.0.1:20128/health -o shots/health.json
+          cat shots/health.json; echo
+          curl -fsS http://127.0.0.1:20128/dashboard -o shots/dashboard.html
+          grep -q "9Router" shots/dashboard.html
+          curl -fsS http://127.0.0.1:20128/api/providers/catalog -o shots/catalog.json
+          curl -fsS http://127.0.0.1:20128/api/settings -o shots/settings.json
+          curl -fsS http://127.0.0.1:20128/dashboard/assets/dashboard.js -o shots/dashboard-served.js
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          health = json.loads(Path("shots/health.json").read_text())
+          assert health.get("status") == "ok", health
+          catalog = json.loads(Path("shots/catalog.json").read_text())
+          items = catalog if isinstance(catalog, list) else (catalog.get("providers") or catalog.get("items") or [])
+          print("providers in catalog:", len(items))
+          assert len(items) >= 100, f"katalog provider terlalu sedikit: {len(items)}"
+          settings = json.loads(Path("shots/settings.json").read_text())
+          assert settings.get("requireLogin") is False, settings
+          assert settings.get("requireApiKey") is False, settings
+          served = Path("shots/dashboard-served.js").read_bytes()
+          got = hashlib.sha256(served).hexdigest()
+          print("dashboard.js served:", len(served), "bytes, sha256:", got)
+          assert got == "dfb8cad68edd360f985aa26f394eb538108b1fb26cca7096fa4c193360bfae1b", got
+          print("GATEWAY_DASHBOARD_OK")
+          PY
+
+          echo "=== CEK MARKER UPDATE CHECK DI LOGCAT ==="
+          found=""
+          for i in $(seq 1 10); do
+            "$ADB" logcat -d > shots/logcat.txt || true
+            if grep -q "krativex-update] check" shots/logcat.txt; then found=1; break; fi
+            sleep 2
+          done
+          if [ "$found" != "1" ]; then
+            echo "UPDATE_CHECK_MARKER tidak ditemukan di logcat"
+            grep -E "RustStdoutStderr|AndroidRuntime|krativex-update" shots/logcat.txt | tail -40 || true
+            exit 1
+          fi
+          grep "krativex-update" shots/logcat.txt | tail -5
+
+          echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
+          # Header punya inset status bar native (~66px): tombol 9Router ada di tengah header.
+          "$ADB" shell input tap 834 150
+          sleep 12
+          "$ADB" exec-out screencap -p > shots/02-dashboard.png
+          "$ADB" shell uiautomator dump /sdcard/ui-after.xml > /dev/null 2>&1 || true
+          "$ADB" shell cat /sdcard/ui-after.xml > shots/ui-after.xml 2>/dev/null || true
+          "$ADB" logcat -d > shots/logcat.txt || true
+
+          echo "=== TUTUP DASHBOARD (tombol back) ==="
+          "$ADB" shell input tap 66 132
+          sleep 3
+          "$ADB" exec-out screencap -p > shots/03-kembali.png
+
+          echo "=== BUKA MENU KRATIVEX ==="
+          "$ADB" shell input tap 1003 150
+          sleep 3
+          "$ADB" exec-out screencap -p > shots/04-menu.png
+          "$ADB" logcat -d > shots/logcat.txt || true
+
+          python3 - <<'PY'
+          from PIL import Image, ImageChops
+
+          def diff_ratio(a_path, b_path, top=360, threshold=24):
+              a = Image.open(a_path).convert("RGB")
+              b = Image.open(b_path).convert("RGB")
+              if a.size != b.size:
+                  raise SystemExit(f"ukuran screenshot beda: {a.size} vs {b.size}")
+              w, h = a.size
+              # Buang header + area banner (baris atas) supaya jam/banner tidak dihitung.
+              box = (0, top, w, h)
+              d = ImageChops.difference(a.crop(box), b.crop(box)).convert("L")
+              mask = d.point(lambda v: 255 if v > threshold else 0)
+              return mask.histogram()[255] / max(1, w * (h - top))
+
+          home_vs_dash = diff_ratio("shots/01-home.png", "shots/02-dashboard.png")
+          home_vs_back = diff_ratio("shots/01-home.png", "shots/03-kembali.png")
+          home_vs_menu = diff_ratio("shots/01-home.png", "shots/04-menu.png")
+          print(f"pixel diff: dashboard={home_vs_dash:.3f} kembali={home_vs_back:.3f} menu={home_vs_menu:.3f}")
+          assert home_vs_dash > 0.15, (
+              "Dashboard 9Router tidak terbuka dari UI (layar hampir sama dengan home) — "
+              "cek tap header/inset/overlay; lihat shots/02-dashboard.png"
+          )
+          assert home_vs_back < 0.05, "Tombol back dashboard tidak mengembalikan ke chat"
+          assert home_vs_menu > 0.05, "Menu Krativex tidak terbuka dari tombol header kanan"
+          print("UI_DASHBOARD_MENU_OK")
+          PY
+
+          if grep -q "9Router Dashboard" shots/ui-after.xml 2>/dev/null; then
+            echo "DASHBOARD_UI_OK (terlihat di accessibility tree)"
+          else
+            echo "CATATAN: teks dashboard tidak terbaca di accessibility tree — bukti utama dari screenshot + pixel diff"
+          fi
 
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
@@ -230,6 +426,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: build
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Download APK
         uses: actions/download-artifact@v4
@@ -240,4 +438,6 @@ jobs:
       - name: Attach to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: apk/**/*.apk
+          files: |
+            apk/**/*.apk
+            apk/**/*.sha256
