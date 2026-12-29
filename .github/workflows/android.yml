@@ -320,7 +320,7 @@ jobs:
 
           echo "=== CEK GATEWAY + DASHBOARD 9ROUTER (adb forward) ==="
           "$ADB" forward tcp:20128 tcp:20128
-          curl -fsS http://127.0.0.1:20128/health -o shots/health.json
+          curl -fsS http://127.0.0.1:20128/api/health -o shots/health.json
           cat shots/health.json; echo
           curl -fsS http://127.0.0.1:20128/dashboard -o shots/dashboard.html
           grep -q "9Router" shots/dashboard.html
