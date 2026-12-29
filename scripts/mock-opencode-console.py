@@ -18,6 +18,7 @@ import json
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs
 
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 DEFAULT_EMAIL = "oauth-ci@example.test"
@@ -41,6 +42,58 @@ class State:
         self.access_tokens = {}
         self.refresh_tokens = {}
         self.refresh_round = {}
+        self.nous_device_counter = 1
+        self.nous_devices = {}
+        self.nous_access_tokens = {}
+        self.nous_refresh_tokens = {}
+        self.nous_refresh_round = {}
+
+    def issue_nous_device(self):
+        with self.lock:
+            idx = self.nous_device_counter
+            self.nous_device_counter += 1
+            device = "nous-dev-%d" % idx
+            self.nous_devices[device] = {"polls": 0, "index": idx}
+            return {
+                "device_code": device,
+                "user_code": "NOUS-%04d" % idx,
+                "verification_uri": "https://portal.nousresearch.com/device",
+                "expires_in": 900,
+                "interval": 1,
+            }
+
+    def poll_nous(self, device_code):
+        with self.lock:
+            device = self.nous_devices.get(device_code)
+            if not device:
+                return 400, {"error": "invalid_grant", "error_description": "unknown device code"}
+            device["polls"] += 1
+            if device["polls"] == 1:
+                return 200, {"error": "authorization_pending", "error_description": "Waiting for Nous authorization"}
+            idx = device["index"]
+            access = "nous-access-%d" % idx
+            refresh = "nous-refresh-%d" % idx
+            self.nous_access_tokens[access] = idx
+            self.nous_refresh_tokens[refresh] = idx
+            return 200, {
+                "access_token": access,
+                "refresh_token": refresh,
+                "expires_in": 3600,
+                "scope": "inference:invoke inference:mint_agent_key",
+            }
+
+    def refresh_nous(self, refresh_token):
+        with self.lock:
+            idx = self.nous_refresh_tokens.get(refresh_token)
+            if not idx:
+                return 400, {"error": "invalid_grant", "error_description": "refresh token rejected"}
+            round_no = self.nous_refresh_round.get(idx, 0) + 1
+            self.nous_refresh_round[idx] = round_no
+            access = "nous-access-%d-r%d" % (idx, round_no)
+            refresh = "nous-refresh-%d-r%d" % (idx, round_no)
+            self.nous_access_tokens[access] = idx
+            self.nous_refresh_tokens[refresh] = idx
+            return 200, {"access_token": access, "refresh_token": refresh, "expires_in": 3600}
 
     def issue_device(self):
         with self.lock:
@@ -136,9 +189,12 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self):
+    def _read_body(self):
         length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length > 0 else b""
+        return self.rfile.read(length) if length > 0 else b""
+
+    def _read_json(self):
+        raw = self._read_body()
         try:
             return json.loads(raw.decode("utf-8"))
         except Exception:
@@ -148,6 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         entry = {
             "path": path,
             "method": self.command,
+            "x_nous_refresh_token": self.headers.get("x-nous-refresh-token", ""),
             "user_agent": self.headers.get("User-Agent", ""),
             "accept": self.headers.get("Accept", ""),
             "content_type": self.headers.get("Content-Type", ""),
@@ -179,8 +236,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        payload = self._read_json()
-        self._record(path, payload)
+        raw = self._read_body()
+        content_type = self.headers.get("Content-Type", "")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except Exception:
+            payload = None
+        if "application/x-www-form-urlencoded" in content_type:
+            payload = {key: values[0] for key, values in parse_qs(raw.decode("utf-8", "replace")).items()}
+        logged_payload = payload if isinstance(payload, dict) else {"raw": raw.decode("utf-8", "replace")}
+        self._record(path, logged_payload)
+        if path == "/api/oauth/device/code":
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/x-www-form-urlencoded":
+                self._send_json(400, {"error": "invalid_request"})
+                return
+            form = {key: values[0] for key, values in parse_qs(raw.decode("utf-8", "replace")).items()}
+            if form.get("client_id") != "hermes-cli" or "inference:invoke" not in form.get("scope", ""):
+                self._send_json(400, {"error": "invalid_client", "error_description": "Nous client/scope invalid"})
+                return
+            self._send_json(200, Handler.state.issue_nous_device())
+            return
+        if path == "/api/oauth/token":
+            if self.headers.get("Content-Type", "").split(";")[0] != "application/x-www-form-urlencoded":
+                self._send_json(400, {"error": "invalid_request"})
+                return
+            form = {key: values[0] for key, values in parse_qs(raw.decode("utf-8", "replace")).items()}
+            if form.get("grant_type") == "refresh_token":
+                if self.headers.get("x-nous-refresh-token") != form.get("refresh_token"):
+                    self._send_json(400, {"error": "invalid_request"})
+                    return
+                status, response = Handler.state.refresh_nous(form.get("refresh_token") or "")
+                self._send_json(status, response)
+                return
+            if form.get("grant_type") == DEVICE_GRANT:
+                status, response = Handler.state.poll_nous(form.get("device_code") or "")
+                self._send_json(status, response)
+                return
+            self._send_json(400, {"error": "unsupported_grant_type"})
+            return
+        if path == "/api/oauth/agent-key":
+            if payload != {"min_ttl_seconds": 7200}:
+                self._send_json(400, {"error": "invalid_request"})
+                return
+            authorization = self.headers.get("Authorization", "")
+            if not authorization.startswith("Bearer "):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            access_token = authorization[len("Bearer "):]
+            if access_token not in Handler.state.nous_access_tokens:
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            idx = Handler.state.nous_access_tokens[access_token]
+            self._send_json(200, {"api_key": "nous-agent-secret-%d" % idx, "key_id": "nous-key-%d" % idx, "expires_at": "2099-01-01T00:00:00.000Z"})
+            return
         if path == "/auth/device/code":
             body = payload if isinstance(payload, dict) else {}
             ua = self.headers.get("User-Agent", "")

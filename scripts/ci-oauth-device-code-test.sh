@@ -14,6 +14,7 @@ mkdir -p "$ROOT/data"
 export DATA_DIR="$ROOT/data"
 export INITIAL_PASSWORD="krativex-ci-admin-pass"
 export KROUTER_OPENCODE_CONSOLE_SERVER="http://127.0.0.1:20998"
+export KROUTER_NOUS_PORTAL_BASE_URL="http://127.0.0.1:20998"
 export KROUTER_OPENCODE_GO_BASE_URL="http://127.0.0.1:20999/v1"
 export KROUTER_OPENCODE_ZEN_BASE_URL="http://127.0.0.1:20999/v1"
 
@@ -125,6 +126,12 @@ data = json.loads(row[0])
 data["accessToken"] = access
 data["refreshToken"] = refresh
 data["expiresAt"] = "2099-01-01T00:00:00.000Z"
+if data.get("providerSpecificData", {}).get("agentKeyExpiresAt"):
+    data["providerSpecificData"]["agentKeyExpiresAt"] = "2099-01-01T00:00:00.000Z"
+    data["apiKey"] = "nous-agent-secret-1-r1"
+    data["agentKey"] = "nous-agent-secret-1-r1"
+data["apiKey"] = data.get("apiKey", access)
+data["agentKey"] = data.get("agentKey", access)
 con.execute("UPDATE providerConnections SET data = ? WHERE id = ?", (json.dumps(data), conn_id))
 con.commit()
 con.close()
@@ -210,7 +217,41 @@ api GET /api/oauth/does-not-exist/device-code dc-unknown.json
 api POST /api/oauth/claude/poll poll-claude.json '{"deviceCode":"x"}'
 api POST /api/oauth/kimi/poll poll-kimi.json '{"deviceCode":"x"}'
 
-# 11) Verifikasi semua bukti (mock + DB + API)
+# 11) Nous Research: form OAuth + agent key, pending -> token + chat
+api GET /api/oauth/nous/device-code dc-nous.json
+DEV_NOUS=$(json_get "$ROOT/dc-nous.json" "device_code")
+api POST /api/oauth/nous/poll poll-nous-1.json "$(poll_body "$DEV_NOUS")"
+api POST /api/oauth/nous/poll poll-nous-2.json "$(poll_body "$DEV_NOUS")"
+CONN_NOUS=$(json_get "$ROOT/poll-nous-2.json" "connection.id")
+api GET /api/providers providers-nous-1.json
+chat "nous/poolside/laguna-xs-2.1:free" chat-nous-1
+# Expire agent-key expiry to prove refresh_token + agent-key re-mint path.
+python3 - "$ROOT/data/db.sqlite" "$CONN_NOUS" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], timeout=10)
+row = con.execute("SELECT data FROM providerConnections WHERE id = ?", (sys.argv[2],)).fetchone()
+data = json.loads(row[0])
+data["providerSpecificData"]["agentKeyExpiresAt"] = "2020-01-01T00:00:00.000Z"
+con.execute("UPDATE providerConnections SET data = ? WHERE id = ?", (json.dumps(data), sys.argv[2]))
+con.commit(); con.close()
+PY
+chat "nous/poolside/laguna-xs-2.1:free" chat-nous-2
+api GET /api/providers providers-nous-2.json
+# Invalid refresh grant must return 502.
+python3 - "$ROOT/data/db.sqlite" "$CONN_NOUS" <<'PY'
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1], timeout=10)
+row = con.execute("SELECT data FROM providerConnections WHERE id = ?", (sys.argv[2],)).fetchone()
+data = json.loads(row[0])
+data["providerSpecificData"]["agentKeyExpiresAt"] = "2020-01-01T00:00:00.000Z"
+data["refreshToken"] = "nous-refresh-invalid"
+con.execute("UPDATE providerConnections SET data = ? WHERE id = ?", (json.dumps(data), sys.argv[2]))
+con.commit(); con.close()
+PY
+chat "nous/poolside/laguna-xs-2.1:free" chat-nous-refresh-rejected
+db_restore_tokens "$CONN_NOUS" "nous-access-1-r1" "nous-refresh-1-r1"
+
+# 12) Verifikasi semua bukti (mock + DB + API)
 python3 - "$ROOT" <<'PY'
 import json
 import re
@@ -331,9 +372,13 @@ assert status("chat-go-refresh-rejected") == 502, rejected
 assert "oauth token refresh was rejected" in rejected.lower(), rejected
 
 chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-assert len(chat_log) == 3, chat_log
-assert [h["authorization"] for h in chat_log] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
-assert [h["model"] for h in chat_log] == ["deepseek-flash", "deepseek-flash", "claude-sonnet-5"], chat_log
+assert len(chat_log) == 6, chat_log
+assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
+assert chat_log[3]["authorization"] == "Bearer nous-agent-secret-1", chat_log
+assert chat_log[4]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
+assert chat_log[5]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
+assert [h["model"] for h in chat_log[:3]] == ["deepseek-flash", "deepseek-flash", "claude-sonnet-5"], chat_log
+assert [h["model"] for h in chat_log[-3:]] == ["poolside/laguna-xs-2.1:free"] * 3, chat_log
 assert all(h["path"] == "/v1/chat/completions" for h in chat_log), chat_log
 
 # --- log mock OpenCode Console: request asli yang dikirim gateway ---
@@ -364,6 +409,60 @@ for e in user_reqs + org_reqs:
     assert e["authorization"].startswith("Bearer atoken-"), e
     assert e["user_agent"].startswith("opencode/"), e
 
+# --- Nous Research device flow + agent key + refresh ---
+dc_nous = js("dc-nous")
+assert status("dc-nous") == 200 and dc_nous["device_code"] == "nous-dev-1", dc_nous
+assert dc_nous["user_code"] == "NOUS-0001" and dc_nous["expires_in"] == 900 and dc_nous["interval"] == 1, dc_nous
+assert dc_nous["verification_uri"] == "https://portal.nousresearch.com/device", dc_nous
+pn1 = js("poll-nous-1")
+assert status("poll-nous-1") == 200 and pn1["success"] is False and pn1["error"] == "authorization_pending" and pn1["pending"] is True, pn1
+pn2 = js("poll-nous-2")
+assert status("poll-nous-2") == 200 and pn2["success"] is True and pn2["connection"]["provider"] == "nous", pn2
+nous_id = pn2["connection"]["id"]
+nous_conn = [c for c in js("providers-nous-1")["connections"] if c.get("id") == nous_id]
+assert len(nous_conn) == 1, nous_conn
+nc = nous_conn[0]
+assert nc["authType"] == "oauth" and nc["hasOAuthToken"] is True and nc["hasApiKey"] is True, nc
+assert nc["providerSpecificData"] == {
+    "inferenceBaseUrl": "https://inference-api.nousresearch.com/v1",
+    "agentKeyId": "nous-key-1",
+    "agentKeyExpiresAt": "2099-01-01T00:00:00.000Z",
+}, nc
+for name in ("providers-nous-1", "providers-nous-2"):
+    raw = text(name)
+    assert "nous-agent-secret" not in raw and "nous-access-" not in raw and "nous-refresh-" not in raw, name
+    assert '"accessToken"' not in raw and '"refreshToken"' not in raw and '"apiKey"' not in raw, name
+for name in ("chat-nous-1", "chat-nous-2"):
+    assert status(name) == 200, (name, text(name))
+    assert js(name)["choices"][0]["message"]["content"] == "mock-ok: poolside/laguna-xs-2.1:free", js(name)
+assert status("chat-nous-refresh-rejected") == 502 and "refresh was rejected" in text("chat-nous-refresh-rejected").lower(), text("chat-nous-refresh-rejected")
+
+chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+assert len(chat_log) == 6, chat_log
+assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
+assert chat_log[3]["authorization"] == "Bearer nous-agent-secret-1", chat_log
+assert chat_log[4]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
+assert chat_log[5]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
+assert chat_log[5]["path"] == "/v1/chat/completions", chat_log
+assert [h["model"] for h in chat_log][-3:] == ["poolside/laguna-xs-2.1:free"] * 3, chat_log
+
+oc_log = [json.loads(line) for line in (root / "mock-opencode-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+nous_device_req = [e for e in oc_log if e["path"] == "/api/oauth/device/code"]
+nous_poll_req = [e for e in oc_log if e["path"] == "/api/oauth/token" and e["payload"].get("grant_type") == "urn:ietf:params:oauth:grant-type:device_code"]
+nous_refresh_req = [e for e in oc_log if e["path"] == "/api/oauth/token" and e["payload"].get("grant_type") == "refresh_token"]
+nous_agent_req = [e for e in oc_log if e["path"] == "/api/oauth/agent-key"]
+assert len(nous_device_req) == 1 and nous_device_req[0]["content_type"].startswith("application/x-www-form-urlencoded"), nous_device_req
+assert nous_device_req[0]["payload"]["client_id"] == "hermes-cli" and nous_device_req[0]["payload"]["scope"] == "inference:invoke inference:mint_agent_key", nous_device_req
+assert len(nous_device_req[0]["payload"]["scope"]) > 0, nous_device_req
+assert len(nous_poll_req) == 2 and all(e["payload"]["client_id"] == "hermes-cli" for e in nous_poll_req), nous_poll_req
+assert len(nous_refresh_req) == 2 and nous_refresh_req[0]["payload"]["refresh_token"] == "nous-refresh-1", nous_refresh_req
+assert nous_refresh_req[1]["payload"]["refresh_token"] == "nous-refresh-invalid", nous_refresh_req
+assert all(e["payload"]["client_id"] == "hermes-cli" for e in nous_refresh_req), nous_refresh_req
+assert len(nous_agent_req) == 2 and all(e["payload"] == {"min_ttl_seconds": 7200} for e in nous_agent_req), nous_agent_req
+assert [e["authorization"] for e in nous_agent_req] == ["Bearer nous-access-1", "Bearer nous-access-1-r1"], nous_agent_req
+refresh_header = nous_refresh_req[0].get("x-nous-refresh-token")
+assert refresh_header == "nous-refresh-1", nous_refresh_req[0]
+
 # --- negatif ---
 assert status("poll-missing-device") == 400 and js("poll-missing-device") == {"error": "Missing device code"}
 assert status("poll-bad-json") == 400 and "invalid or empty request body" in text("poll-bad-json").lower(), text("poll-bad-json")
@@ -392,7 +491,7 @@ rows = con.execute(
     "SELECT id, provider, authType, name, email, priority, isActive, data FROM providerConnections ORDER BY provider, priority"
 ).fetchall()
 con.close()
-assert len(rows) == 3, rows
+assert len(rows) == 4, rows
 by_id = {r[0]: r for r in rows}
 row = by_id[conn_go]
 assert row[1] == "opencode-go" and row[2] == "oauth", row
@@ -410,6 +509,13 @@ assert data["providerSpecificData"] == {
     "orgId": "org-b",
     "orgName": "Alpha",
 }, data
+nous_row = by_id[nous_id]
+assert nous_row[1] == "nous" and nous_row[2] == "oauth", nous_row
+nous_data = json.loads(nous_row[7])
+assert nous_data["accessToken"] == "nous-access-1-r1" and nous_data["refreshToken"] == "nous-refresh-1-r1", nous_data
+assert nous_data["apiKey"] == "nous-agent-secret-1-r1", nous_data
+assert nous_data["lastRefreshAt"] and not nous_data["expiresAt"].startswith("2020"), nous_data
+assert nous_data["providerSpecificData"]["agentKeyId"] == "nous-key-1", nous_data
 second_row = by_id[second_id]
 second_data = json.loads(second_row[7])
 assert second_data["accessToken"] == "atoken-4" and second_data["refreshToken"] == "rtoken-4", second_data

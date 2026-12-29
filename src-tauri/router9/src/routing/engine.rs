@@ -31,6 +31,7 @@ fn default_provider_base_url(provider: &str) -> String {
         // /inference/go/openai/v1; opencode-zen on /zen/v1 (both Bearer auth).
         "opencode-go" => "https://opencode.ai/inference/go/openai/v1".to_string(),
         "opencode-zen" => "https://opencode.ai/zen/v1".to_string(),
+        "nous" => "https://inference-api.nousresearch.com/v1".to_string(),
         _ => "https://api.openai.com/v1".to_string(),
     }
 }

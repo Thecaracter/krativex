@@ -16,6 +16,11 @@ pub(crate) const OPENCODE_CLIENT_ID: &str = "opencode-cli";
 pub(crate) const OPENCODE_USER_AGENT: &str = "opencode/1.18.31";
 pub(crate) const OPENCODE_REFRESH_LEAD_SECONDS: i64 = 5 * 60;
 const DEFAULT_OPENCODE_SERVER: &str = "https://opencode.ai/console";
+const NOUS_DEVICE_CODE_URL: &str = "https://portal.nousresearch.com/api/oauth/device/code";
+const NOUS_TOKEN_URL: &str = "https://portal.nousresearch.com/api/oauth/token";
+const NOUS_AGENT_KEY_URL: &str = "https://portal.nousresearch.com/api/oauth/agent-key";
+const NOUS_CLIENT_ID: &str = "hermes-cli";
+const NOUS_SCOPE: &str = "inference:invoke inference:mint_agent_key";
 
 /// Providers whose upstream OAuth uses the authorization-code (browser) flow.
 /// Device-code requests for them answer `400 Provider does not support device
@@ -57,7 +62,6 @@ const UNPORTED_DEVICE_PROVIDERS: &[&str] = &[
     "glm",
     "minimax-code",
     "minimax-code-global",
-    "nous",
     "opendesign-go",
 ];
 
@@ -73,12 +77,14 @@ fn not_ported(provider: &str) -> (StatusCode, Json<Value>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceHandler {
     OpencodeConsole,
+    NousPortal,
 }
 
 pub fn device_handler(provider: &str) -> Option<DeviceHandler> {
     match provider {
         // Go and Zen bill through the same OpenCode Console account.
         "opencode-go" | "opencode-zen" => Some(DeviceHandler::OpencodeConsole),
+        "nous" => Some(DeviceHandler::NousPortal),
         _ => None,
     }
 }
@@ -251,7 +257,7 @@ async fn console_get_json(
 }
 
 enum PollOutcome {
-    Token(Map<String, Value>),
+    Token(DeviceTokens),
     Pending {
         error: String,
         description: Option<String>,
@@ -261,6 +267,225 @@ enum PollOutcome {
         description: Option<String>,
         fatal: bool,
     },
+}
+
+/// Portal endpoints for Nous Research (`hermes-cli`). Defaults are the
+/// upstream production URLs; `KROUTER_NOUS_PORTAL_BASE_URL` exists so CI can
+/// drive the real HTTP flow against a local mock.
+pub(crate) fn nous_portal_urls() -> (String, String, String) {
+    let base = std::env::var("KROUTER_NOUS_PORTAL_BASE_URL")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_string())
+        .filter(|value| !value.is_empty());
+    match base {
+        Some(base) => (
+            format!("{base}/api/oauth/device/code"),
+            format!("{base}/api/oauth/token"),
+            format!("{base}/api/oauth/agent-key"),
+        ),
+        None => (
+            NOUS_DEVICE_CODE_URL.to_string(),
+            NOUS_TOKEN_URL.to_string(),
+            NOUS_AGENT_KEY_URL.to_string(),
+        ),
+    }
+}
+
+fn form_encode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+/// `POST /api/oauth/agent-key` (JSON `{min_ttl_seconds: 7200}`). Returns the
+/// truthy agent-key fields from the response, or `None` when the mint fails;
+/// callers fall back to the OAuth access token, like upstream does.
+pub(crate) async fn nous_mint_agent_key(
+    client: &reqwest::Client,
+    access_token: &str,
+) -> Option<Map<String, Value>> {
+    let (_, _, agent_key_url) = nous_portal_urls();
+    let response = client
+        .post(agent_key_url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json")
+        .bearer_auth(access_token)
+        .json(&json!({ "min_ttl_seconds": 7200 }))
+        .timeout(StdDuration::from_secs(15))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let data: Value = response.json().await.ok()?;
+    let mut out = Map::new();
+    for (target, source) in [("api_key", "api_key"), ("key_id", "key_id"), ("expires_at", "expires_at")] {
+        let value = js_truthy(data.get(source));
+        if !value.is_null() {
+            out.insert(target.to_string(), value);
+        }
+    }
+    Some(out)
+}
+
+fn nous_map_tokens(data: &Map<String, Value>, agent: Option<&Map<String, Value>>) -> DeviceTokens {
+    let access_token = data
+        .get("access_token")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let refresh_token = data
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let expires_in = data.get("expires_in").and_then(Value::as_i64);
+    let scope = data.get("scope").cloned().filter(|value| !value.is_null());
+    let agent_key = agent
+        .and_then(|map| map.get("api_key"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    // Upstream: apiKey = extra.agentKey || tokens.access_token (combined bearer auth).
+    let api_key = Some(agent_key.unwrap_or_else(|| access_token.clone()));
+    let mut provider_specific_data = Map::new();
+    provider_specific_data.insert(
+        "inferenceBaseUrl".to_string(),
+        json!("https://inference-api.nousresearch.com/v1"),
+    );
+    if let Some(id) = agent.and_then(|map| map.get("key_id")) {
+        provider_specific_data.insert("agentKeyId".to_string(), id.clone());
+    }
+    if let Some(expires_at) = agent.and_then(|map| map.get("expires_at")) {
+        provider_specific_data.insert("agentKeyExpiresAt".to_string(), expires_at.clone());
+    }
+    DeviceTokens {
+        access_token,
+        refresh_token,
+        expires_in,
+        email: None,
+        scope,
+        api_key,
+        provider_specific_data,
+    }
+}
+
+async fn nous_request_device_code(client: &reqwest::Client) -> Result<Value, String> {
+    let (device_code_url, _, _) = nous_portal_urls();
+    let body = format!(
+        "client_id={}&scope={}",
+        form_encode(NOUS_CLIENT_ID),
+        form_encode(NOUS_SCOPE)
+    );
+    let response = client
+        .post(device_code_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .body(body)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("Nous device code request failed: {text}"));
+    }
+    let data: Value = response.json().await.unwrap_or(Value::Null);
+    let mut out = Map::new();
+    for key in [
+        "device_code",
+        "user_code",
+        "verification_uri",
+        "verification_uri_complete",
+        "expires_in",
+        "interval",
+    ] {
+        if let Some(value) = data.get(key) {
+            if !value.is_null() {
+                out.insert(key.to_string(), value.clone());
+            }
+        }
+    }
+    if out.get("device_code").and_then(Value::as_str).is_none_or(str::is_empty) {
+        return Err("Nous device code response is missing device_code".to_string());
+    }
+    Ok(Value::Object(out))
+}
+
+async fn nous_poll_token(client: &reqwest::Client, device_code: &str) -> PollOutcome {
+    let (_, token_url, _) = nous_portal_urls();
+    let body = format!(
+        "grant_type={}&client_id={}&device_code={}",
+        form_encode(DEVICE_GRANT),
+        form_encode(NOUS_CLIENT_ID),
+        form_encode(device_code)
+    );
+    let response = client
+        .post(token_url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "application/json")
+        .body(body)
+        .send()
+        .await;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            return PollOutcome::Rejected {
+                error: "poll_failed".to_string(),
+                description: Some(error.to_string()),
+                fatal: false,
+            }
+        }
+    };
+    let status = response.status();
+    let text = response.text().await.unwrap_or_default();
+    let data: Value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| json!({ "error": "invalid_response", "error_description": text }));
+    let token_error = data
+        .get("error")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty());
+    let pending = matches!(token_error, Some("authorization_pending") | Some("slow_down"));
+    // Upstream: ok = response.ok || pending; Kimi/Nous return pending states
+    // with error field (and possibly HTTP 200).
+    if status.is_success() || pending {
+        if let Some(access_token) = data
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            let agent = nous_mint_agent_key(client, access_token).await;
+            let obj = data.as_object().cloned().unwrap_or_default();
+            return PollOutcome::Token(nous_map_tokens(&obj, agent.as_ref()));
+        }
+        let description = data
+            .get("error_description")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| data.get("message").and_then(Value::as_str).map(str::to_owned));
+        if pending {
+            return PollOutcome::Pending {
+                error: token_error.unwrap_or("authorization_pending").to_string(),
+                description,
+            };
+        }
+        return PollOutcome::Rejected {
+            error: token_error.unwrap_or("no_access_token").to_string(),
+            description: Some(description.unwrap_or_else(|| "No access token received".to_string())),
+            fatal: false,
+        };
+    }
+    let description = data
+        .get("error_description")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| data.get("message").and_then(Value::as_str).map(str::to_owned));
+    PollOutcome::Rejected {
+        error: token_error
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("HTTP {}", status.as_u16())),
+        description,
+        fatal: false,
+    }
 }
 
 async fn opencode_poll_token(client: &reqwest::Client, device_code: &str) -> PollOutcome {
@@ -347,7 +572,7 @@ async fn opencode_poll_token(client: &reqwest::Client, device_code: &str) -> Pol
         "_orgName".to_string(),
         js_truthy(org.as_ref().and_then(|value| value.get("name"))),
     );
-    PollOutcome::Token(enriched)
+    PollOutcome::Token(opencode_map_tokens(&enriched))
 }
 
 struct DeviceTokens {
@@ -355,6 +580,8 @@ struct DeviceTokens {
     refresh_token: Option<String>,
     expires_in: Option<i64>,
     email: Option<String>,
+    scope: Option<Value>,
+    api_key: Option<String>,
     provider_specific_data: Map<String, Value>,
 }
 
@@ -396,6 +623,8 @@ fn opencode_map_tokens(data: &Map<String, Value>) -> DeviceTokens {
         refresh_token,
         expires_in,
         email,
+        scope: None,
+        api_key: None,
         provider_specific_data,
     }
 }
@@ -459,6 +688,13 @@ fn save_oauth_connection(
     }
     if let Some(expires_in) = tokens.expires_in {
         updates.insert("expiresIn".to_string(), json!(expires_in));
+    }
+    if let Some(scope) = &tokens.scope {
+        updates.insert("scope".to_string(), scope.clone());
+    }
+    if let Some(api_key) = &tokens.api_key {
+        updates.insert("apiKey".to_string(), json!(api_key));
+        updates.insert("agentKey".to_string(), json!(api_key));
     }
 
     if let Some(reconnect_id) = reconnect_connection_id {
@@ -535,9 +771,15 @@ pub async fn device_code(Path(provider): Path<String>) -> Result<Json<Value>, (S
         .timeout(StdDuration::from_secs(20))
         .build()
         .map_err(|error| server_error(error.to_string()))?;
-    let mut data = opencode_request_device_code(&client)
-        .await
-        .map_err(|error| server_error(error))?;
+    let mut data = match device_handler(&provider) {
+        Some(DeviceHandler::OpencodeConsole) => opencode_request_device_code(&client)
+            .await
+            .map_err(server_error)?,
+        Some(DeviceHandler::NousPortal) => nous_request_device_code(&client)
+            .await
+            .map_err(server_error)?,
+        None => return Err(server_error(format!("Unknown provider: {provider}"))),
+    };
     if data.get("codeVerifier").is_none() {
         data["codeVerifier"] = json!(pkce_verifier());
     }
@@ -575,10 +817,10 @@ pub async fn poll(
         .map_err(|error| server_error(error.to_string()))?;
     let outcome = match handler {
         DeviceHandler::OpencodeConsole => opencode_poll_token(&client, device_code).await,
+        DeviceHandler::NousPortal => nous_poll_token(&client, device_code).await,
     };
     match outcome {
-        PollOutcome::Token(data) => {
-            let tokens = opencode_map_tokens(&data);
+        PollOutcome::Token(tokens) => {
             let reconnect = body
                 .get("reconnectConnectionId")
                 .and_then(Value::as_str)
@@ -616,7 +858,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opencode_go_and_zen_share_the_console_device_flow() {
+    fn opencode_and_nous_device_providers_are_registered() {
+        assert_eq!(device_handler("nous"), Some(DeviceHandler::NousPortal));
         assert_eq!(device_handler("opencode-go"), Some(DeviceHandler::OpencodeConsole));
         assert_eq!(device_handler("opencode-zen"), Some(DeviceHandler::OpencodeConsole));
         assert_eq!(device_handler("github"), None);
@@ -675,6 +918,8 @@ mod tests {
         assert_eq!(mapped.access_token, "at");
         assert_eq!(mapped.refresh_token.as_deref(), Some("rt"));
         assert_eq!(mapped.expires_in, Some(3600));
+        assert!(mapped.api_key.is_none());
+        assert!(mapped.scope.is_none());
         assert_eq!(mapped.email.as_deref(), Some("u@example.test"));
         assert_eq!(mapped.provider_specific_data["authMethod"], "oauth");
         assert_eq!(mapped.provider_specific_data["server"], "https://opencode.ai/console");
@@ -698,6 +943,37 @@ mod tests {
         assert!(mapped.email.is_none());
         assert_eq!(mapped.provider_specific_data.len(), 2);
         assert_eq!(mapped.provider_specific_data["server"], "https://opencode.ai/console");
+    }
+
+    #[test]
+    fn nous_tokens_map_agent_key_scope_and_refresh_metadata() {
+        let data = json!({
+            "access_token": "oauth-access",
+            "refresh_token": "oauth-refresh",
+            "expires_in": 3600,
+            "scope": "inference:invoke inference:mint_agent_key",
+        });
+        let agent = json!({
+            "api_key": "agent-secret",
+            "key_id": "key-1",
+            "expires_at": "2099-01-01T00:00:00.000Z",
+        });
+        let mapped = nous_map_tokens(data.as_object().unwrap(), agent.as_object());
+        assert_eq!(mapped.access_token, "oauth-access");
+        assert_eq!(mapped.refresh_token.as_deref(), Some("oauth-refresh"));
+        assert_eq!(mapped.api_key.as_deref(), Some("agent-secret"));
+        assert_eq!(mapped.scope, data.get("scope").cloned());
+        assert_eq!(mapped.provider_specific_data["agentKeyId"], "key-1");
+        assert_eq!(mapped.provider_specific_data["agentKeyExpiresAt"], "2099-01-01T00:00:00.000Z");
+        assert_eq!(mapped.provider_specific_data["inferenceBaseUrl"], "https://inference-api.nousresearch.com/v1");
+    }
+
+    #[test]
+    fn nous_without_agent_key_falls_back_to_access_token() {
+        let data = json!({ "access_token": "oauth-access" });
+        let mapped = nous_map_tokens(data.as_object().unwrap(), None);
+        assert_eq!(mapped.api_key.as_deref(), Some("oauth-access"));
+        assert!(mapped.provider_specific_data.get("agentKeyId").is_none());
     }
 
     #[test]
