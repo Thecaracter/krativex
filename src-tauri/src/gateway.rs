@@ -45,7 +45,9 @@ pub async fn start(app: &tauri::AppHandle) -> Result<u16, String> {
     // Cari port bebas mulai dari 20128 (port default 9router).
     let mut bound = None;
     for port in 20128..21128 {
-        let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
+        let addr: SocketAddr = format!("127.0.0.1:{}", port)
+            .parse()
+            .map_err(|e| format!("alamat port {} tidak valid: {}", port, e))?;
         if let Ok(listener) = tokio::net::TcpListener::bind(addr).await {
             bound = Some((port, listener));
             break;
@@ -54,7 +56,7 @@ pub async fn start(app: &tauri::AppHandle) -> Result<u16, String> {
     let (port, listener) = bound.ok_or("tidak ada port bebas 20128-21127")?;
 
     let (tx, rx) = watch::channel(false);
-    *SHUTDOWN_TX.lock().unwrap() = Some(tx);
+    *SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
     let serve_app = router.into_make_service_with_connect_info::<SocketAddr>();
     tauri::async_runtime::spawn(async move {
@@ -75,7 +77,7 @@ pub async fn stop() {
     // Ambil sender di dalam scope sempit — MutexGuard nggak boleh
     // menyeberang .await (future harus Send buat tauri command).
     let tx = {
-        let mut guard = SHUTDOWN_TX.lock().unwrap();
+        let mut guard = SHUTDOWN_TX.lock().unwrap_or_else(|e| e.into_inner());
         guard.take()
     };
     if let Some(tx) = tx {
@@ -114,7 +116,6 @@ pub async fn gateway_restart(app: tauri::AppHandle) -> Result<u16, String> {
 /// atau "provider/model". Semua fallback, strikes, key dari DB lokal.
 #[tauri::command]
 pub async fn gateway_chat(
-    app: tauri::AppHandle,
     model: String,
     messages: Vec<crate::ChatMessage>,
     system: Option<String>,
@@ -167,10 +168,10 @@ pub async fn gateway_chat(
         .unwrap_or("")
         .to_string();
     if content.is_empty() {
-        return Err(format!("gateway jawab kosong: {}", &text[..text.len().min(300)]));
+        let short: String = text.chars().take(300).collect();
+        return Err(format!("gateway jawab kosong: {}", short));
     }
 
-    let _ = &app; // app dipakai future untuk usage dll
     Ok(crate::ChatResult {
         content,
         provider_used: "router9 (lokal)".into(),
@@ -285,9 +286,10 @@ pub async fn import_router_db(
                         p.remove("connectionNoProxy");
                     }
                 }
+                let data_json = serde_json::to_string(&v).map_err(|e| e.to_string())?;
                 conn.execute(
                     "UPDATE providerConnections SET provider = ?, data = ? WHERE id = ?",
-                    rusqlite::params![prefix, serde_json::to_string(&v).unwrap(), id],
+                    rusqlite::params![prefix, data_json, id],
                 )
                 .map_err(|e| e.to_string())?;
                 adapted += 1;
@@ -306,9 +308,10 @@ pub async fn import_router_db(
             obj.insert("requireApiKey".into(), serde_json::json!(false));
             obj.insert("requireLogin".into(), serde_json::json!(false));
         }
+        let settings_json = serde_json::to_string(&s).map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-            rusqlite::params![serde_json::to_string(&s).unwrap()],
+            rusqlite::params![settings_json],
         )
         .map_err(|e| e.to_string())?;
 

@@ -265,7 +265,8 @@ function buildSystemPrompt() {
   let p = `Kamu adalah Krativex, agent AI lokal yang berjalan di HP Android milik user.
 Bicaralah dengan santai dan jelas (bahasa Indonesia, kecuali user pakai bahasa lain).
 Jawaban singkat dan langsung ke inti. Kalau minta code, kasih code lengkap dan jelas.
-Kamu sadar kamu jalan di HP: tidak bisa menjalankan shell command di luar app.`;
+Kamu sadar kamu jalan di HP: tidak bisa menjalankan shell command di luar app.
+Prinsip kerja: kalau ada masalah/error, cari dan perbaiki AKAR masalahnya — jangan akal-akalan, jangan tambal sulam cuma biar kelihatan jalan.`;
   if (rules.trim()) {
     p += `\n\n# Aturan dari user (WAJIB dipatuhi):\n${rules.trim()}`;
   }
@@ -514,8 +515,7 @@ async function doSend() {
       const old = history.slice(0, history.length - 12);
       const recent = history.slice(-12);
       try {
-        const sres = await invoke("chat", {
-          providers: providers,
+        const sumReq = {
           messages: [
             { role: "user", content:
               "Rangkum percakapan berikut jadi poin-poin penting (maks 150 kata), " +
@@ -523,11 +523,24 @@ async function doSend() {
               old.map(m => m.role + ": " + m.content).join("\n") }
           ],
           system: "Kamu adalah memori internal Krativex. Hasilkan ringkasan saja."
-        });
+        };
+        // Ikuti jalur yang sama dengan chat utama: gateway dulu, manual belakangan.
+        if (gatewayUp && comboName) {
+          try {
+            var sres = await invoke("gateway_chat", { model: comboName, ...sumReq });
+          } catch (gwErr) {
+            addMeta("ringkas via router9 gagal: " + String(gwErr).slice(0, 120), true);
+            sres = await invoke("chat", { providers: providers, ...sumReq });
+          }
+        } else {
+          var sres = await invoke("chat", { providers: providers, ...sumReq });
+        }
         summary = sres.content.trim();
         history = recent;
         persistMemory();
-      } catch (e) { /* gagal ringkas = biarkan, jangan ganggu chat */ }
+      } catch (e) {
+        addMeta("ringkasan memory gagal (chat tetap jalan): " + String(e).slice(0, 120), true);
+      }
     }
   } catch (err) {
     typing.remove();
