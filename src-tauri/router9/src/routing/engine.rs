@@ -10,6 +10,31 @@ use crate::translator::{ChatRequest, ClaudeTranslator, GeminiTranslator, OpenAiT
 use reqwest::Client;
 use std::sync::Arc;
 
+/// Default OpenAI-compatible base URL for a provider whose connection does not
+/// store its own `baseUrl`. `KROUTER_<PROVIDER>_BASE_URL` overrides the
+/// default (used by CI to point providers at the local mock upstream).
+fn default_provider_base_url(provider: &str) -> String {
+    let env_key = format!(
+        "KROUTER_{}_BASE_URL",
+        provider.to_uppercase().replace('-', "_")
+    );
+    if let Ok(value) = std::env::var(&env_key) {
+        let value = value.trim().to_string();
+        if !value.is_empty() {
+            return value;
+        }
+    }
+    match provider {
+        "anthropic" => "https://api.anthropic.com".to_string(),
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/".to_string(),
+        // Upstream transport: opencode-go now serves OpenAI-compatible chat on
+        // /inference/go/openai/v1; opencode-zen on /zen/v1 (both Bearer auth).
+        "opencode-go" => "https://opencode.ai/inference/go/openai/v1".to_string(),
+        "opencode-zen" => "https://opencode.ai/zen/v1".to_string(),
+        _ => "https://api.openai.com/v1".to_string(),
+    }
+}
+
 #[derive(Clone)]
 pub struct RoutingEngine {
     pub pool: DbPool,
@@ -91,19 +116,27 @@ impl RoutingEngine {
 
             // Account fallback loop
             for account in accounts {
-                let api_key = account.data.get("apiKey")
+                let stored_api_key = account.data.get("apiKey")
                     .and_then(|k| k.as_str())
-                    .unwrap_or("")
-                    .to_string();
+                    .filter(|key| !key.is_empty())
+                    .map(str::to_owned);
+                let api_key = match stored_api_key {
+                    Some(key) => key,
+                    None => match crate::api::handlers::oauth::access_token(&self.pool, &account).await {
+                        Ok(token) => token,
+                        Err(message) => {
+                            self.account_mgr.record_strike(&account.id);
+                            last_error = format!("Account {} OAuth error: {}", account.id, message);
+                            continue;
+                        }
+                    },
+                };
 
                 let base_url = account.data.get("baseUrl")
                     .and_then(|b| b.as_str())
+                    .filter(|url| !url.is_empty())
                     .map(|s| s.to_string())
-                    .unwrap_or_else(|| match parsed.provider.as_str() {
-                        "anthropic" => "https://api.anthropic.com".to_string(),
-                        "gemini" => "https://generativelanguage.googleapis.com/v1beta/".to_string(),
-                        _ => "https://api.openai.com/v1".to_string(),
-                    });
+                    .unwrap_or_else(|| default_provider_base_url(&parsed.provider));
 
                 let mut sub_req = req.clone();
                 sub_req.model = parsed.model.clone();

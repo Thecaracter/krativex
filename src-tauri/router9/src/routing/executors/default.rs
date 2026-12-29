@@ -10,7 +10,9 @@ impl DefaultExecutor {
         api_key: &str,
         payload: &Value,
     ) -> Result<reqwest::Response, reqwest::Error> {
-        let endpoint = if base_url.ends_with('/') {
+        let endpoint = if base_url.ends_with("/chat/completions") {
+            base_url.to_string()
+        } else if base_url.ends_with('/') {
             format!("{}chat/completions", base_url)
         } else {
             format!("{}/chat/completions", base_url)

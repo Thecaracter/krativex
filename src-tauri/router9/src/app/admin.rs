@@ -19,6 +19,8 @@ pub fn routes() -> Router<AppState> {
                 .patch(handlers::admin::patch_settings),
         )
         .route("/oauth/{provider}/start", post(handlers::oauth::start))
+        .route("/oauth/{provider}/device-code", get(handlers::oauth_device::device_code))
+        .route("/oauth/{provider}/poll", post(handlers::oauth_device::poll))
         .route("/oauth/callback", get(handlers::oauth::callback))
         // Providers Catalog & Management
         .route("/providers/catalog", get(handlers::admin::get_provider_catalog))

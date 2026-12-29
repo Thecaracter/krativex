@@ -260,15 +260,95 @@ fn callback_page(success: bool, provider_id: &str) -> Html<String> {
     } else { String::new() };
     Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta name=\"referrer\" content=\"no-referrer\"><title>9Router OAuth</title><body style=\"font:16px system-ui;max-width:36rem;margin:15vh auto;padding:1rem;background:#0b1020;color:#eef2ff\"><h1>{message}</h1><p>Return to your 9Router dashboard.</p><script>{notification}if(window.opener&&{success})window.close();</script></body></html>"))
 }
+fn is_opencode_provider(provider: &str) -> bool {
+    matches!(provider, "opencode-go" | "opencode-zen")
+}
+
+fn is_fresh(access_token: Option<&str>, expires_at: Option<chrono::DateTime<Utc>>, lead: Duration) -> bool {
+    access_token.is_some_and(|token| {
+        !token.is_empty() && expires_at.is_none_or(|expiry| expiry > Utc::now() + lead)
+    })
+}
+
+async fn refresh_opencode_token(pool: &crate::db::DbPool, connection: &ProviderConnection) -> Result<String, &'static str> {
+    use crate::api::handlers::oauth_device::{opencode_server, opencode_token_url, OPENCODE_CLIENT_ID, OPENCODE_USER_AGENT};
+    let refresh_token = connection.data.get("refreshToken").and_then(Value::as_str).filter(|value| !value.is_empty())
+        .ok_or("OAuth token expired; reconnect this account.")?;
+    let token_url = opencode_token_url(&opencode_server());
+    let client = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30)).build()
+        .map_err(|_| "Could not initialize OAuth token refresh.")?;
+    let response = client.post(&token_url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, OPENCODE_USER_AGENT)
+        .json(&json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": OPENCODE_CLIENT_ID,
+        }))
+        .send().await
+        .map_err(|_| "OAuth token refresh request failed.")?;
+    let status = response.status();
+    let tokens: Value = response.json().await.unwrap_or(Value::Null);
+    let token_error = tokens.get("error").and_then(Value::as_str);
+    if !status.is_success() || token_error.is_some() {
+        if status.as_u16() == 400 && token_error == Some("invalid_grant") {
+            return Err("OAuth token refresh was rejected; reconnect this account.");
+        }
+        return Err("OAuth token refresh failed; reconnect this account if it persists.");
+    }
+    let token = tokens.get("access_token").and_then(Value::as_str).filter(|value| !value.is_empty())
+        .ok_or("OAuth token refresh response did not include an access token.")?;
+    let now = Utc::now();
+    let mut refreshed = connection.clone();
+    {
+        let data = refreshed.data.as_object_mut().ok_or("Saved OAuth connection data is invalid.")?;
+        data.insert("accessToken".into(), json!(token));
+        if let Some(rotated) = tokens.get("refresh_token").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+            data.insert("refreshToken".into(), json!(rotated));
+        }
+        match tokens.get("expires_in").and_then(Value::as_i64).filter(|seconds| *seconds != 0) {
+            Some(seconds) => {
+                data.insert("expiresIn".into(), json!(seconds));
+                data.insert("expiresAt".into(), json!((now + Duration::seconds(seconds)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
+            }
+            // Refresh response without a lifetime keeps the previous expiresAt,
+            // like upstream mergeRefreshedCredentials.
+            None => {}
+        }
+        if let Some(org_id) = tokens.get("org_id").and_then(Value::as_str).filter(|value| !value.is_empty()) {
+            let specific = data.entry("providerSpecificData").or_insert_with(|| json!({}));
+            if let Some(map) = specific.as_object_mut() {
+                map.insert("orgId".into(), json!(org_id));
+            }
+        }
+        data.insert("lastRefreshAt".into(), json!(now.to_rfc3339()));
+    }
+    refreshed.updated_at = now.to_rfc3339();
+    let conn = pool.get().map_err(|_| "Could not save refreshed OAuth credentials.")?;
+    ConnectionsRepo::upsert(&conn, &refreshed).map_err(|_| "Could not save refreshed OAuth credentials.")?;
+    Ok(token.to_owned())
+}
+
 pub async fn access_token(
     pool: &crate::db::DbPool,
     connection: &ProviderConnection,
 ) -> Result<String, &'static str> {
     let access_token = connection.data.get("accessToken").and_then(Value::as_str).filter(|value| !value.is_empty());
     let expires_at = connection.data.get("expiresAt").and_then(Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok());
-    if let Some(token) = access_token.filter(|_| expires_at.is_none_or(|expiry| expiry > Utc::now() + Duration::seconds(60))) {
-        return Ok(token.to_owned());
+        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+        .map(|value| value.with_timezone(&Utc));
+    // OpenCode Console rotates tokens shortly before expiry (refreshLeadMs 5m).
+    let lead = if is_opencode_provider(&connection.provider) {
+        Duration::seconds(crate::api::handlers::oauth_device::OPENCODE_REFRESH_LEAD_SECONDS)
+    } else {
+        Duration::seconds(60)
+    };
+    if is_fresh(access_token, expires_at, lead) {
+        return Ok(access_token.unwrap_or_default().to_owned());
+    }
+    if is_opencode_provider(&connection.provider) {
+        return refresh_opencode_token(pool, connection).await;
     }
     let profile = provider(&connection.provider).ok_or("OAuth refresh is not supported for this provider.")?;
     let refresh_token = connection.data.get("refreshToken").and_then(Value::as_str).filter(|value| !value.is_empty())
