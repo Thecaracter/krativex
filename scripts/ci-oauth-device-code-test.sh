@@ -54,14 +54,15 @@ curl -fsS -c "$ROOT/cookies.txt" -H "Content-Type: application/json" \
 
 api() {
   local method="$1" path="$2" out="$3" data="${4:-}"
+  local status_file="$ROOT/${out%.json}.status"
   if [ -n "$data" ]; then
     curl -sS -b "$ROOT/cookies.txt" -o "$ROOT/$out" -w "%{http_code}" -X "$method" \
-      -H "Content-Type: application/json" -d "$data" "http://127.0.0.1:20128$path" > "$ROOT/$out.status"
+      -H "Content-Type: application/json" -d "$data" "http://127.0.0.1:20128$path" > "$status_file"
   else
     curl -sS -b "$ROOT/cookies.txt" -o "$ROOT/$out" -w "%{http_code}" -X "$method" \
-      "http://127.0.0.1:20128$path" > "$ROOT/$out.status"
+      "http://127.0.0.1:20128$path" > "$status_file"
   fi
-  echo "$method $path -> HTTP $(cat "$ROOT/$out.status")"
+  echo "$method $path -> HTTP $(cat "$status_file")"
 }
 
 chat() {
