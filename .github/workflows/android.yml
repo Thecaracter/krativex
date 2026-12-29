@@ -101,6 +101,8 @@ jobs:
           profile: pixel_5
           ram-size: 2048M
           disable-linux-hw-accel: false
+          pre-emulator-launch-script: adb start-server
+          emulator-options: -gpu swiftshader_indirect -no-audio -no-boot-anim
           script: |
             adb install -r apk/app-x86_64-release.apk
             adb shell am start -n com.krativex.app/.MainActivity
