@@ -92,6 +92,7 @@ jobs:
           arch: x86_64
           profile: pixel_5
           ram: 2048
+          kvm: true
           script: |
             adb install -r apk/app-x86_64-release.apk
             adb shell am start -n com.krativex.app/.MainActivity
