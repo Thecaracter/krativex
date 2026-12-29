@@ -225,16 +225,37 @@ let gatewayPort = 0;
 let comboName = localStorage.getItem("krativex_combo") || "";
 let combos = [];
 
-// Cek mesin router9 lokal (jalan di dalam app)
+// Cek mesin router9 lokal (jalan di dalam app).
+// Gateway di-start async saat app dibuka, jadi bisa kalah cepat dengan UI —
+// refreshGateway menunggu sampai beberapa kali supaya tidak salah baca "belum jalan".
+async function refreshGateway(retries) {
+  const n = retries || 1;
+  if (!window.__TAURI__) { gatewayUp = false; return false; }
+  const { invoke } = window.__TAURI__.core;
+  for (let i = 0; i < n; i++) {
+    try {
+      const st = await invoke("gateway_status");
+      gatewayUp = !!st.running;
+      gatewayPort = st.port || 0;
+    } catch (e) { gatewayUp = false; }
+    if (gatewayUp) break;
+    if (i < n - 1) await new Promise(r => setTimeout(r, 500));
+  }
+  if (gatewayUp) {
+    try { combos = await invoke("gateway_combos"); } catch (e) { combos = []; }
+    // Belum ada pilihan combo tersimpan tapi DB punya combo -> pilih otomatis.
+    if (!comboName && combos.length) {
+      comboName = combos.includes("capek") ? "capek" : combos[0];
+      localStorage.setItem("krativex_combo", comboName);
+    }
+  }
+  return gatewayUp;
+}
 (async () => {
   try {
-    const { invoke } = window.__TAURI__.core;
-    const st = await invoke("gateway_status");
-    gatewayUp = st.running;
-    gatewayPort = st.port;
-    if (gatewayUp) {
-      combos = await invoke("gateway_combos").catch(() => []);
-      addMeta("⚙ router9 lokal AKTIF di port " + st.port +
+    const up = await refreshGateway(20); // tunggu maks ~10 detik
+    if (up) {
+      addMeta("⚙ router9 lokal AKTIF di port " + gatewayPort +
         (combos.length ? " · combo: " + combos.join(", ") : "") +
         (comboName ? " · dipakai: " + comboName : " · set di ⚙"));
     }
@@ -330,11 +351,9 @@ function updateGwInfo() {
 }
 
 $("#reloadCombos").onclick = async () => {
-  try {
-    const { invoke } = window.__TAURI__.core;
-    combos = await invoke("gateway_combos");
-    updateGwInfo();
-  } catch (e) { updateGwInfo(); }
+  await refreshGateway(3);
+  if (gatewayUp && comboName) $("#comboBox").value = comboName;
+  updateGwInfo();
 };
 
 $("#importFile").addEventListener("change", async (e) => {
@@ -463,8 +482,11 @@ async function doSend() {
   const text = input.value.trim();
   if (!text) return;
 
-  if (providers.length === 0) {
-    addMsg("bot", "⚠️ Belum ada provider. Ketuk ⚙ dulu ya.");
+  // Bisa chat lewat router9 lokal (import data.sqlite) meski provider manual kosong.
+  // Kalau status belum kebaca, cek ulang dulu (gateway bisa telat start).
+  if (!gatewayUp) await refreshGateway(3);
+  if (!(gatewayUp && comboName) && providers.length === 0) {
+    addMsg("bot", "⚠️ Belum ada provider. Ketuk ⚙ dulu ya — atau Import data.sqlite untuk pakai mesin router9 lokal.");
     return;
   }
 
