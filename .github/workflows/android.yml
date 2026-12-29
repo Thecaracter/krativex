@@ -79,6 +79,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
+      - name: Setup Java 17 (buat sdkmanager)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       - name: Download x86_64 APK
         uses: actions/download-artifact@v4
         with:
@@ -101,7 +107,7 @@ jobs:
       - name: Install system image + tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;x86_64;default" "emulator" "platform-tools" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;x86_64;default" "emulator" "platform-tools" 2>&1 | tail -5
 
       - name: Boot emulator (manual, full logging)
         run: |
