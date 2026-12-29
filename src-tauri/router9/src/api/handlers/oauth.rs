@@ -307,14 +307,9 @@ async fn refresh_opencode_token(pool: &crate::db::DbPool, connection: &ProviderC
         if let Some(rotated) = tokens.get("refresh_token").and_then(Value::as_str).filter(|value| !value.is_empty()) {
             data.insert("refreshToken".into(), json!(rotated));
         }
-        match tokens.get("expires_in").and_then(Value::as_i64).filter(|seconds| *seconds != 0) {
-            Some(seconds) => {
-                data.insert("expiresIn".into(), json!(seconds));
-                data.insert("expiresAt".into(), json!((now + Duration::seconds(seconds)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
-            }
-            // Refresh response without a lifetime keeps the previous expiresAt,
-            // like upstream mergeRefreshedCredentials.
-            None => {}
+        if let Some(expires_in) = tokens.get("expires_in").and_then(Value::as_i64).filter(|seconds| *seconds != 0) {
+            data.insert("expiresIn".into(), json!(expires_in));
+            data.insert("expiresAt".into(), json!((now + Duration::seconds(expires_in)).to_rfc3339_opts(chrono::SecondsFormat::Millis, true)));
         }
         if let Some(org_id) = tokens.get("org_id").and_then(Value::as_str).filter(|value| !value.is_empty()) {
             let specific = data.entry("providerSpecificData").or_insert_with(|| json!({}));
