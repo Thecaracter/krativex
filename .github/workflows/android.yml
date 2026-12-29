@@ -487,11 +487,13 @@ jobs:
           import xml.etree.ElementTree as ET
           root = ET.parse("shots/ui-tap.xml").getroot()
           label = sys.argv[1]
-          for node in root.iter("node"):
-              if node.get("class") == "android.widget.Button" and node.get("text") == label:
-                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-                  print((x1 + x2) // 2, (y1 + y2) // 2)
-                  sys.exit(0)
+          nodes = [n for n in root.iter("node") if n.get("text") == label and n.get("clickable") == "true"]
+          # Utamakan class Button, tapi terima View (mis. tab dengan role=tab di WebView).
+          nodes.sort(key=lambda n: 0 if n.get("class") == "android.widget.Button" else 1)
+          for node in nodes:
+              x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+              print((x1 + x2) // 2, (y1 + y2) // 2)
+              sys.exit(0)
           print(f"tombol '{label}' tidak ditemukan di UI tree", file=sys.stderr)
           sys.exit(1)
           PY
@@ -806,11 +808,12 @@ jobs:
           import xml.etree.ElementTree as ET
           root = ET.parse(sys.argv[1]).getroot()
           label = sys.argv[2]
-          for node in root.iter("node"):
-              if node.get("class") == "android.widget.Button" and node.get("text") == label:
-                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-                  print((x1 + x2) // 2, (y1 + y2) // 2)
-                  sys.exit(0)
+          nodes = [n for n in root.iter("node") if n.get("text") == label and n.get("clickable") == "true"]
+          nodes.sort(key=lambda n: 0 if n.get("class") == "android.widget.Button" else 1)
+          for node in nodes:
+              x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+              print((x1 + x2) // 2, (y1 + y2) // 2)
+              sys.exit(0)
           print(f"tombol '{label}' tidak ditemukan di UI tree", file=sys.stderr)
           sys.exit(1)
           PY
