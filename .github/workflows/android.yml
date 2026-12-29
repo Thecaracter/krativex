@@ -52,19 +52,75 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
 
-      - name: Build APK (arm64 + armv7)
-        run: tauri android build --apk --target aarch64 --target armv7
+      - name: Setup Android signing (keystore rilis dari GitHub Secrets)
+        env:
+          ANDROID_KEY_BASE64: ${{ secrets.ANDROID_KEY_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEY_BASE64" ]; then echo "::error::secret ANDROID_KEY_BASE64 kosong"; exit 1; fi
+          echo "$ANDROID_KEY_BASE64" | base64 -d > "$RUNNER_TEMP/krativex.p12"
+          chmod 600 "$RUNNER_TEMP/krativex.p12"
+          cat > src-tauri/gen/android/keystore.properties <<EOF
+          keyAlias=$ANDROID_KEY_ALIAS
+          password=$ANDROID_KEY_PASSWORD
+          storeFile=$RUNNER_TEMP/krativex.p12
+          EOF
+          chmod 600 src-tauri/gen/android/keystore.properties
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src-tauri/gen/android/app/build.gradle.kts")
+          s = p.read_text()
+          if "signingConfigs" in s:
+              print("skip: signingConfigs sudah ada")
+              raise SystemExit(0)
+          imp = "import java.io.FileInputStream"
+          if imp not in s:
+              s = imp + "\n" + s
+          signing = """    signingConfigs {
+                  create("release") {
+                      val keystorePropertiesFile = rootProject.file("keystore.properties")
+                      val keystoreProperties = Properties()
+                      if (keystorePropertiesFile.exists()) {
+                          keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+                      }
+                      keyAlias = keystoreProperties["keyAlias"] as String
+                      keyPassword = keystoreProperties["password"] as String
+                      storeFile = file(keystoreProperties["storeFile"] as String)
+                      storePassword = keystoreProperties["password"] as String
+                  }
+              }
+          """
+          marker = "    buildTypes {"
+          if marker not in s:
+              raise SystemExit("marker buildTypes tidak ketemu — template Gradle beda")
+          s = s.replace(marker, signing + marker, 1)
+          needle = 'getByName("release") {'
+          if needle not in s:
+              raise SystemExit("marker release tidak ketemu")
+          s = s.replace(needle, needle + '\n            signingConfig = signingConfigs.getByName("release")', 1)
+          p.write_text(s)
+          print("build.gradle.kts sudah dipatch dengan signing release")
+          PY
+
+      - name: Build APK (universal: arm64 + armv7 + x86_64, signed)
+        run: tauri android build --apk --target aarch64 --target armv7 --target x86_64
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
 
-      - name: Build APK (x86_64 - untuk emulator test)
-        run: tauri android build --apk --target x86_64
-        env:
-          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+      - name: Cek hasil APK + tanda tangan
+        run: |
+          echo "=== DAFTAR APK ==="
+          find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" -exec ls -lh {} \;
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -1)
+          echo "apksigner: $APKSIGNER"
+          for f in $(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk"); do
+            echo "--- $f"
+            "$APKSIGNER" verify --verbose "$f" 2>&1 | grep -E "Verifies|Verified using|DOES NOT VERIFY" || true
+          done
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -85,7 +141,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Download x86_64 APK
+      - name: Download APK
         uses: actions/download-artifact@v4
         with:
           name: krativex-apk
@@ -136,7 +192,9 @@ jobs:
           ADB="$ANDROID_HOME/platform-tools/adb"
           "$ADB" wait-for-device
           find apk -name "*.apk"
-          APK_PATH=$(find apk -name "*x86_64*.apk" | head -1)
+          # APK universal berisi x86_64 juga (untuk emulator) — ambil satu saja.
+          APK_PATH=$(find apk -name "*.apk" | head -1)
+          if [ -z "$APK_PATH" ]; then echo "TIDAK ADA APK di artifact"; exit 1; fi
           echo "PAKAI: $APK_PATH"
           "$ADB" install -r "$APK_PATH" || "$ADB" install "$APK_PATH"
           echo "=== LAUNCH ==="
