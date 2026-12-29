@@ -2,6 +2,11 @@ name: Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      updater_from:
+        description: "Opsional: tag rilis lama untuk uji updater end-to-end (mis. v0.3.0)"
+        required: false
+        default: ""
   push:
     branches: [main]
     paths:
@@ -12,6 +17,178 @@ on:
       - "app-icon.*"
 
 jobs:
+  # Uji routing asli router9 di Linux (tanpa emulator, tanpa rahasia):
+  # repro 502 "no upstream accounts available" -> tambah provider mock + combo -> 200.
+  gateway-routing-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Build binari router9 (native Rust gateway)
+        run: cargo build --manifest-path src-tauri/Cargo.toml -p router9 --bin 9router
+
+      - name: Uji routing combo + model langsung dengan mock upstream OpenAI-compatible
+        env:
+          INITIAL_PASSWORD: krativex-ci-admin-pass
+        run: |
+          set -euo pipefail
+          BIN="src-tauri/target/debug/9router"
+          if [ ! -x "$BIN" ]; then echo "binari 9router tidak ditemukan: $BIN"; find src-tauri/target -maxdepth 3 -name 9router -type f || true; exit 1; fi
+          ROOT="$GITHUB_WORKSPACE/routing-evidence"
+          mkdir -p "$ROOT/data"
+          export DATA_DIR="$ROOT/data"
+
+          python3 scripts/mock-openai-upstream.py --port 20999 --log "$ROOT/mock-requests.jsonl" > "$ROOT/mock.log" 2>&1 &
+          MOCK_PID=$!
+          "$BIN" start --host 127.0.0.1 --port 20128 > "$ROOT/router9.log" 2>&1 &
+          GW_PID=$!
+          cleanup() {
+            rc=$?
+            trap - EXIT
+            kill "$GW_PID" "$MOCK_PID" 2>/dev/null || true
+            wait "$GW_PID" 2>/dev/null || true
+            wait "$MOCK_PID" 2>/dev/null || true
+            if [ "$rc" -ne 0 ]; then
+              echo "=== router9.log ==="; cat "$ROOT/router9.log" || true
+              echo "=== mock.log ==="; cat "$ROOT/mock.log" || true
+            fi
+            exit $rc
+          }
+          trap cleanup EXIT
+
+          ok=""
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:20128/api/health -o "$ROOT/health.json" 2>/dev/null; then ok=1; break; fi
+            sleep 0.5
+          done
+          if [ "$ok" != "1" ]; then echo "router9 tidak siap"; cat "$ROOT/router9.log" || true; exit 1; fi
+          cat "$ROOT/health.json"; echo
+
+          echo "=== LOGIN ADMIN (cookie sesi) ==="
+          curl -fsS -c "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"password":"krativex-ci-admin-pass"}' \
+            http://127.0.0.1:20128/api/auth/login -o "$ROOT/login.json"
+          cat "$ROOT/login.json"; echo
+
+          chat_req() {
+            local model="$1" name="$2"
+            curl -sS -o "$ROOT/$name.json" -w "%{http_code}" \
+              -H "Content-Type: application/json" \
+              -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"halo\"}],\"stream\":false}" \
+              http://127.0.0.1:20128/v1/chat/completions > "$ROOT/$name.status"
+            echo "POST /v1/chat/completions model=$model -> HTTP $(cat "$ROOT/$name.status")"
+          }
+
+          echo "=== 1) BUAT COMBO 'capek' TANPA PROVIDER (repro 502 user) ==="
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"name":"capek","models":["openai/mock-model"]}' \
+            http://127.0.0.1:20128/api/combos -o "$ROOT/combo-create.json"
+          cat "$ROOT/combo-create.json"; echo
+          chat_req "capek" "chat-502-before-provider"
+
+          echo "=== 2) TAMBAH PROVIDER MOCK (API key + baseUrl lokal) ==="
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"ci-mock-openai","provider":"openai","authType":"apikey","name":"CI Mock OpenAI","apiKey":"sk-ci-mock","baseUrl":"http://127.0.0.1:20999/v1","isActive":true,"priority":1}' \
+            http://127.0.0.1:20128/api/providers -o "$ROOT/provider-create.json"
+          cat "$ROOT/provider-create.json"; echo
+
+          echo "=== 3) CHAT ULANG: COMBO, MODEL LANGSUNG, PROVIDER TANPA KONEKSI ==="
+          chat_req "capek" "chat-combo-ok"
+          chat_req "openai/mock-model" "chat-direct-ok"
+          chat_req "tidakada/mock-model" "chat-negative-502"
+
+          echo "=== 4) CEK ENDPOINT 9ROUTER LAIN ==="
+          curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
+          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/combos -o "$ROOT/combos.json"
+          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/keys -o "$ROOT/keys.json"
+          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/settings -o "$ROOT/settings.json"
+          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/usage/stats -o "$ROOT/usage-stats.json"
+          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/providers -o "$ROOT/providers.json"
+
+          python3 - "$ROOT" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+
+          def status(name):
+              return int((root / (name + ".status")).read_text().strip())
+
+          def body(name):
+              return (root / (name + ".json")).read_text(encoding="utf-8")
+
+          def js(name):
+              return json.loads(body(name))
+
+          # 1) repro 502: combo ada, akun upstream belum ada
+          assert status("chat-502-before-provider") == 502, status("chat-502-before-provider")
+          assert "no upstream accounts available" in body("chat-502-before-provider").lower(), body("chat-502-before-provider")
+          combo = js("combo-create")
+          assert combo.get("name") == "capek" and combo.get("models") == ["openai/mock-model"], combo
+
+          # 2) provider tersimpan
+          prov = js("provider-create")
+          assert prov.get("success") is True, prov
+
+          # 3) combo -> 200 lewat mock, model langsung -> 200
+          assert status("chat-combo-ok") == 200, body("chat-combo-ok")
+          combo_res = js("chat-combo-ok")
+          combo_content = combo_res["choices"][0]["message"]["content"]
+          assert combo_content == "mock-ok: mock-model", combo_res
+
+          assert status("chat-direct-ok") == 200, body("chat-direct-ok")
+          direct_res = js("chat-direct-ok")
+          assert direct_res["choices"][0]["message"]["content"] == "mock-ok: mock-model", direct_res
+
+          # negatif: provider tanpa koneksi -> 502
+          assert status("chat-negative-502") == 502, body("chat-negative-502")
+          assert "no upstream accounts available" in body("chat-negative-502").lower(), body("chat-negative-502")
+
+          # 4) mock benar-benar menerima model + Authorization yang tepat
+          log_lines = [json.loads(line) for line in (root / "mock-requests.jsonl").read_text().splitlines() if line.strip()]
+          assert len(log_lines) >= 2, log_lines
+          for hit in log_lines[-2:]:
+              assert hit["path"] == "/v1/chat/completions", hit
+              assert hit["model"] == "mock-model", hit
+              assert hit["authorization"] == "Bearer sk-ci-mock", hit
+          print("MOCK_UPSTREAM_REQUESTS_OK:", len(log_lines))
+
+          # 5) endpoint 9router asli lain
+          models = js("v1-models")
+          assert models.get("object") == "list" and isinstance(models.get("data"), list), models
+          ids = {m.get("id") for m in models["data"]}
+          assert "capek" in ids and "openai/gpt-4o" in ids, sorted(x for x in ids if x)[:20]
+          combos = js("combos")
+          assert any(c.get("name") == "capek" for c in combos.get("combos", [])), combos
+          keys = js("keys")
+          assert isinstance(keys.get("keys"), list), keys
+          settings = js("settings")
+          assert settings.get("requireApiKey") is False, settings
+          usage = js("usage-stats")
+          assert isinstance(usage, dict), usage
+          providers = js("providers")
+          assert any(c.get("provider") == "openai" for c in providers.get("connections", [])), providers
+          print("GATEWAY_ROUTING_TEST_OK")
+          PY
+
+      - name: Upload bukti routing test
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: krativex-routing-evidence
+          path: routing-evidence
+          if-no-files-found: warn
+
   build:
     runs-on: ubuntu-latest
     steps:
@@ -358,6 +535,10 @@ jobs:
           grep -q "9Router" shots/dashboard.html
           curl -fsS http://127.0.0.1:20128/api/providers/catalog -o shots/catalog.json
           curl -fsS http://127.0.0.1:20128/api/settings -o shots/settings.json
+          curl -fsS http://127.0.0.1:20128/v1/models -o shots/v1-models.json
+          curl -fsS http://127.0.0.1:20128/api/keys -o shots/keys.json
+          curl -fsS http://127.0.0.1:20128/api/combos -o shots/combos.json
+          curl -fsS http://127.0.0.1:20128/api/usage/stats -o shots/usage-stats.json
           curl -fsS http://127.0.0.1:20128/dashboard/assets/dashboard.js -o shots/dashboard-served.js
           python3 - <<'PY'
           import hashlib
@@ -372,6 +553,18 @@ jobs:
           settings = json.loads(Path("shots/settings.json").read_text())
           assert settings.get("requireLogin") is False, settings
           assert settings.get("requireApiKey") is False, settings
+          v1_models = json.loads(Path("shots/v1-models.json").read_text())
+          assert v1_models.get("object") == "list" and isinstance(v1_models.get("data"), list), v1_models
+          assert len(v1_models["data"]) >= 10, len(v1_models["data"])
+          assert any(m.get("id") == "openai/gpt-4o" for m in v1_models["data"]), "katalog model dasar hilang"
+          keys = json.loads(Path("shots/keys.json").read_text())
+          assert isinstance(keys.get("keys"), list), keys
+          combos = json.loads(Path("shots/combos.json").read_text())
+          assert isinstance(combos.get("combos"), list), combos
+          usage = json.loads(Path("shots/usage-stats.json").read_text())
+          assert isinstance(usage, dict), usage
+          print("ROUTER9_API_FEATURES_OK models=%d keys=%d combos=%d" % (
+              len(v1_models["data"]), len(keys["keys"]), len(combos["combos"])))
           served = Path("shots/dashboard-served.js").read_bytes()
           got = hashlib.sha256(served).hexdigest()
           print("dashboard.js served:", len(served), "bytes, sha256:", got)
@@ -392,6 +585,24 @@ jobs:
             exit 1
           fi
           grep "krativex-update" shots/logcat.txt | tail -5
+
+          echo "=== UJI PICKER COMBO vs MODEL LANGSUNG ==="
+          tap_label "combo"
+          sleep 2
+          "$ADB" exec-out screencap -p > shots/05-picker-combo.png
+          "$ADB" shell uiautomator dump /sdcard/ui-picker-combo.xml > /dev/null 2>&1 || echo "(dump picker combo gagal)"
+          "$ADB" shell cat /sdcard/ui-picker-combo.xml > shots/ui-picker-combo.xml 2>/dev/null || true
+          tap_label "Model"
+          sleep 2
+          "$ADB" exec-out screencap -p > shots/06-picker-model.png
+          "$ADB" shell uiautomator dump /sdcard/ui-picker-model.xml > /dev/null 2>&1 || echo "(dump picker model gagal)"
+          "$ADB" shell cat /sdcard/ui-picker-model.xml > shots/ui-picker-model.xml 2>/dev/null || true
+          tap_label "anthropic/claude-3-5-haiku"
+          sleep 2
+          "$ADB" exec-out screencap -p > shots/07-model-selected.png
+          "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
+          "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
+          "$ADB" logcat -d > shots/logcat.txt || true
 
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
           tap_label "9Router"
@@ -464,6 +675,24 @@ jobs:
           )
           print("UI_TREE_DASHBOARD_BACK_MENU_OK")
           print("UI_DASHBOARD_MENU_OK")
+
+          picker_combo_xml = Path("shots/ui-picker-combo.xml").read_text(encoding="utf-8", errors="replace")
+          picker_model_xml = Path("shots/ui-picker-model.xml").read_text(encoding="utf-8", errors="replace")
+          selected_xml = Path("shots/ui-model-selected.xml").read_text(encoding="utf-8", errors="replace")
+          assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
+              "Sheet picker Combo/Model tidak terbuka dengan dua tab"
+          )
+          assert "Belum ada combo di database" in picker_combo_xml, (
+              "Tab Combo tidak menampilkan daftar combo / empty state"
+          )
+          assert "Pilih model" in picker_model_xml and "anthropic/claude-3-5-haiku" in picker_model_xml, (
+              "Tab Model tidak menampilkan daftar model langsung"
+          )
+          assert "model: anthropic/claude-3-5-haiku" in selected_xml, (
+              "Header tidak berubah jadi 'model: ...' setelah pilih model langsung"
+          )
+          assert "Pilih model" not in selected_xml, "Sheet picker tidak tertutup setelah pilih model"
+          print("UI_PICKER_COMBO_MODEL_OK")
           PY
 
       - name: Upload screenshots
@@ -493,3 +722,193 @@ jobs:
           files: |
             apk/**/*.apk
             apk/**/*.sha256
+
+  # Uji updater end-to-end: hanya jalan saat workflow_dispatch dengan input updater_from
+  # (mis. v0.3.0). Memasang APK rilis lama -> cek update -> download + SHA-256 -> installer Android.
+  updater-e2e:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.updater_from != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Setup Java 17 (buat sdkmanager)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install emulator system libraries
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2t64 python3-pil || sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2 python3-pil
+
+      - name: Fix KVM permissions
+        run: |
+          ls -al /dev/kvm || true
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -al /dev/kvm
+
+      - name: Install system image + tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" 2>&1 | tail -8
+
+      - name: Boot emulator (updater e2e)
+        run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n updater -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force
+          "$ADB" start-server
+          "$ANDROID_HOME/emulator/emulator" -avd updater -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -accel on > emu-updater.log 2>&1 &
+          echo $! > emu-updater.pid
+          boot=""
+          for i in $(seq 1 90); do
+            boot=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$boot" = "1" ]; then echo "BOOTED setelah $((i*5)) detik"; break; fi
+            if ! kill -0 "$(cat emu-updater.pid)" 2>/dev/null; then echo "=== EMULATOR MATI, log: ==="; cat emu-updater.log; exit 1; fi
+            sleep 5
+          done
+          if [ "$boot" != "1" ]; then echo "=== BOOT TIMEOUT, log: ==="; cat emu-updater.log; exit 1; fi
+
+      - name: Uji updater end-to-end (pasang rilis lama -> update ke rilis terbaru)
+        env:
+          UPDATER_FROM: ${{ github.event.inputs.updater_from }}
+        run: |
+          set -uo pipefail
+          ADB="$ANDROID_HOME/platform-tools/adb"
+          "$ADB" wait-for-device
+          mkdir -p shots
+          FROM_TAG="$UPDATER_FROM"
+          FROM_VER="${FROM_TAG#v}"
+          echo "Rilis lama yang dipasang: $FROM_TAG"
+
+          LATEST_LOC=$(curl -sI https://github.com/Thecaracter/krativex/releases/latest | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}' | tail -1)
+          LATEST_TAG="${LATEST_LOC##*/}"
+          echo "Rilis terbaru (releases/latest): $LATEST_TAG"
+          if [ -z "$LATEST_TAG" ] || [ "$LATEST_TAG" = "$FROM_TAG" ]; then
+            echo "Rilis terbaru belum lebih baru dari $FROM_TAG — tidak bisa uji updater"
+            exit 1
+          fi
+
+          mkdir -p oldrel
+          curl -fsSL -o oldrel/app-universal-release.apk "https://github.com/Thecaracter/krativex/releases/download/${FROM_TAG}/app-universal-release.apk"
+          curl -fsSL -o oldrel/app-universal-release.apk.sha256 "https://github.com/Thecaracter/krativex/releases/download/${FROM_TAG}/app-universal-release.apk.sha256"
+          (cd oldrel && sha256sum -c app-universal-release.apk.sha256)
+          "$ADB" install -r oldrel/app-universal-release.apk
+          "$ADB" shell appops set com.krativex.app REQUEST_INSTALL_PACKAGES allow || true
+          "$ADB" shell appops get com.krativex.app REQUEST_INSTALL_PACKAGES || true
+
+          cat > "$RUNNER_TEMP/tap_label_upd.py" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          label = sys.argv[2]
+          for node in root.iter("node"):
+              if node.get("class") == "android.widget.Button" and node.get("text") == label:
+                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+                  print((x1 + x2) // 2, (y1 + y2) // 2)
+                  sys.exit(0)
+          print(f"tombol '{label}' tidak ditemukan di UI tree", file=sys.stderr)
+          sys.exit(1)
+          PY
+          tap_label_upd() {
+            local label="$1" xml="/sdcard/ui-upd-tap.xml"
+            "$ADB" shell uiautomator dump "$xml" > /dev/null 2>&1 || true
+            "$ADB" shell cat "$xml" > shots/ui-upd-tap.xml 2>/dev/null || true
+            local xy
+            xy=$(python3 "$RUNNER_TEMP/tap_label_upd.py" shots/ui-upd-tap.xml "$label")
+            echo "tap tombol '$label' di ($xy)"
+            "$ADB" shell input tap $xy
+          }
+
+          echo "=== LAUNCH APP LAMA v$FROM_VER ==="
+          "$ADB" shell monkey -p com.krativex.app -c android.intent.category.LAUNCHER 1 || "$ADB" shell am start -n com.krativex.app/.MainActivity
+          alive=""
+          for i in $(seq 1 12); do
+            sleep 5
+            if "$ADB" shell pidof com.krativex.app > /dev/null 2>&1; then alive=1; echo "APP_ALIVE"; break; fi
+          done
+          if [ "$alive" != "1" ]; then "$ADB" logcat -d > shots/logcat-updater.txt || true; echo "APP_DEAD"; exit 1; fi
+
+          echo "=== TUNGGU CEK UPDATE: current=$FROM_VER available=true ==="
+          check_ok=""
+          for i in $(seq 1 30); do
+            "$ADB" logcat -d > shots/logcat-updater.txt || true
+            if grep -Eq "krativex-update\\] check current=${FROM_VER} latest=.* available=true" shots/logcat-updater.txt; then check_ok=1; break; fi
+            sleep 2
+          done
+          if [ "$check_ok" != "1" ]; then
+            echo "UPDATE_CHECK_AVAILABLE tidak muncul di logcat"
+            grep -E "krativex-update|RustStdoutStderr" shots/logcat-updater.txt | tail -30 || true
+            exit 1
+          fi
+          grep "krativex-update" shots/logcat-updater.txt | tail -5
+          sleep 1
+          "$ADB" exec-out screencap -p > shots/upd-01-update-bar.png
+          "$ADB" shell uiautomator dump /sdcard/ui-upd-bar.xml > /dev/null 2>&1 || true
+          "$ADB" shell cat /sdcard/ui-upd-bar.xml > shots/ui-upd-bar.xml 2>/dev/null || true
+
+          echo "=== TAP TOMBOL Update (mulai download) ==="
+          tap_label_upd "Update"
+          sleep 3
+          "$ADB" exec-out screencap -p > shots/upd-02-progress.png
+
+          echo "=== TUNGGU DOWNLOAD + CHECKSUM + INSTALLER ==="
+          upd_ok=""
+          for i in $(seq 1 90); do
+            "$ADB" logcat -d > shots/logcat-updater.txt || true
+            if grep -q "krativex-update] checksum cocok:" shots/logcat-updater.txt && grep -q "krativex-update] membuka installer Android" shots/logcat-updater.txt; then
+              upd_ok=1; break
+            fi
+            sleep 2
+          done
+          if [ "$upd_ok" != "1" ]; then
+            echo "DOWNLOAD/CHECKSUM/INSTALLER belum selesai — log terakhir:"
+            grep -E "krativex-update|RustStdoutStderr" shots/logcat-updater.txt | tail -30 || true
+            "$ADB" exec-out screencap -p > shots/upd-failed.png || true
+            exit 1
+          fi
+          grep "krativex-update" shots/logcat-updater.txt | tail -8
+          sleep 4
+          "$ADB" exec-out screencap -p > shots/upd-03-installer.png
+          "$ADB" shell uiautomator dump /sdcard/ui-upd-installer.xml > /dev/null 2>&1 || true
+          "$ADB" shell cat /sdcard/ui-upd-installer.xml > shots/ui-upd-installer.xml 2>/dev/null || true
+          "$ADB" shell dumpsys activity activities > shots/updater-activities.txt 2>&1 || true
+          "$ADB" shell dumpsys window > shots/updater-window.txt 2>&1 || true
+
+          python3 - "$FROM_VER" "$LATEST_TAG" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          from_ver, latest_tag = sys.argv[1], sys.argv[2]
+          logcat = Path("shots/logcat-updater.txt").read_text(encoding="utf-8", errors="replace")
+          bar_xml = Path("shots/ui-upd-bar.xml").read_text(encoding="utf-8", errors="replace")
+          assert re.search(r"krativex-update\] check current=%s latest=\S+ available=true" % re.escape(from_ver), logcat), (
+              "marker cek update available=true tidak ada"
+          )
+          assert "krativex-update] mulai download APK update" in logcat, "download tidak dimulai"
+          m = re.search(r"krativex-update\] checksum cocok: ([0-9a-f]{64})", logcat)
+          assert m, "checksum SHA-256 tidak cocok / tidak terverifikasi"
+          assert "krativex-update] membuka installer Android" in logcat, "installer Android tidak dibuka"
+          assert "Update v" in bar_xml and "tersedia" in bar_xml, "banner update tidak terlihat di UI tree"
+          resumed = Path("shots/updater-activities.txt").read_text(encoding="utf-8", errors="replace")
+          window = Path("shots/updater-window.txt").read_text(encoding="utf-8", errors="replace")
+          combined = (resumed + "\n" + window).lower()
+          assert "packageinstaller" in combined or "installstart" in combined, (
+              "PackageInstaller Android tidak terlihat sebagai activity/window terdepan"
+          )
+          print("UPDATER_CHECKSUM:", m.group(1))
+          print("UPDATER_E2E_OK from=%s latest=%s" % (from_ver, latest_tag))
+          PY
+
+      - name: Upload bukti updater e2e
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: krativex-updater-shots
+          path: shots
+          if-no-files-found: warn

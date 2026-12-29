@@ -140,6 +140,31 @@ pub async fn gateway_restart(app: tauri::AppHandle) -> Result<u16, String> {
     restart(&app).await
 }
 
+/// Pesan error gateway yang bisa ditindaklanjuti user (bukan HTTP mentah).
+/// Kasus nyata: DB belum punya akun upstream -> router9 balas 502
+/// "No upstream accounts available" (combo cuma daftar model, bukan akun).
+fn friendly_gateway_error(status: u16, body: &str, model: &str) -> String {
+    let short: String = body.chars().take(300).collect();
+    let lower = body.to_ascii_lowercase();
+    if status == 502 && lower.contains("no upstream accounts available") {
+        return format!(
+            "Belum ada akun upstream yang bisa menjawab '{}' (gateway HTTP 502). \
+             Buka 9Router -> Providers, hubungkan provider (API key / OAuth), \
+             atau Import data.sqlite lewat menu, lalu coba lagi. \
+             (detail router9: {})",
+            model, short
+        );
+    }
+    if status == 502 {
+        return format!(
+            "Gateway 502: provider upstream gagal/tidak tersedia untuk '{}'. \
+             Cek koneksi & status provider di dashboard 9Router (Providers). Detail: {}",
+            model, short
+        );
+    }
+    format!("gateway HTTP {}: {}", status, short)
+}
+
 /// Chat lewat mesin router9 lokal: model = nama combo (mis. "capek")
 /// atau "provider/model". Semua fallback, strikes, key dari DB lokal.
 #[tauri::command]
@@ -185,8 +210,7 @@ pub async fn gateway_chat(
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let short: String = text.chars().take(300).collect();
-        return Err(format!("gateway HTTP {}: {}", status, short));
+        return Err(friendly_gateway_error(status.as_u16(), &text, &model));
     }
 
     let json: serde_json::Value =
@@ -234,6 +258,152 @@ pub async fn gateway_combos(app: tauri::AppHandle) -> Result<Vec<String>, String
     .await
     .map_err(|e| e.to_string())??;
     Ok(names)
+}
+
+#[derive(serde::Serialize)]
+pub struct ModelOption {
+    /// ID yang dikirim ke router9, mis. "deepseek/deepseek-chat" atau "claude/claude-sonnet-5".
+    pub id: String,
+    /// Provider pemilik model (prefix sebelum '/').
+    pub provider: String,
+    /// Nama tampilan dari registry 9router (kosong untuk katalog dasar).
+    pub name: String,
+    /// true kalau provider punya koneksi aktif di DB lokal.
+    pub connected: bool,
+}
+
+/// Daftar model untuk mode "Model" di picker Krativex:
+/// 1) katalog chat dari `/api/models` (router9), tanpa combo & tanpa `/auto`;
+/// 2) model dari registry 9router (`/dashboard/assets/provider-registry.json`)
+///    untuk provider yang punya koneksi aktif di DB lokal (mis. setelah import data.sqlite).
+#[tauri::command]
+pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, String> {
+    use std::collections::HashSet;
+
+    let base = gateway_base();
+    if base.is_empty() {
+        return Err("Gateway belum jalan".into());
+    }
+
+    // Provider yang punya koneksi aktif (dibaca dari SQLite lokal).
+    let path = db_path(&app)?;
+    let active_list: Vec<String> = if path.exists() {
+        let p2 = path.clone();
+        tauri::async_runtime::spawn_blocking(move || -> Vec<String> {
+            let mut out = Vec::new();
+            if let Ok(conn) = rusqlite::Connection::open(&p2) {
+                if let Ok(mut stmt) = conn
+                    .prepare("SELECT DISTINCT provider FROM providerConnections WHERE isActive = 1")
+                {
+                    if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                        for r in rows.flatten() {
+                            out.push(r);
+                        }
+                    }
+                }
+            }
+            out
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let active: HashSet<String> = active_list.iter().map(|s| s.to_lowercase()).collect();
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut items: Vec<ModelOption> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    // 1) Katalog dasar router9 (model chat non-combo).
+    if let Ok(resp) = client.get(format!("{}/api/models", base)).send().await {
+        if let Ok(v) = resp.json::<serde_json::Value>().await {
+            if let Some(data) = v.get("data").and_then(|d| d.as_array()) {
+                for m in data {
+                    let id = m.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                    let kind = m.get("kind").and_then(|x| x.as_str()).unwrap_or("chat");
+                    let owner = m.get("owned_by").and_then(|x| x.as_str()).unwrap_or("lain");
+                    if id.is_empty()
+                        || kind != "chat"
+                        || owner == "combo"
+                        || id.ends_with("/auto")
+                    {
+                        continue;
+                    }
+                    if seen.insert(id.to_string()) {
+                        items.push(ModelOption {
+                            id: id.to_string(),
+                            provider: owner.to_string(),
+                            name: String::new(),
+                            connected: active.contains(&owner.to_lowercase()),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 2) Model dari provider-registry 9router untuk provider yang terhubung.
+    if !active.is_empty() {
+        if let Ok(resp) = client
+            .get(format!("{}/dashboard/assets/provider-registry.json", base))
+            .send()
+            .await
+        {
+            if let Ok(reg) = resp.json::<Vec<serde_json::Value>>().await {
+                for p in reg {
+                    let pid = p.get("id").and_then(|x| x.as_str()).unwrap_or("");
+                    if pid.is_empty() || !active.contains(&pid.to_lowercase()) {
+                        continue;
+                    }
+                    if let Some(models) = p.get("models").and_then(|m| m.as_array()) {
+                        for m in models {
+                            let kind = m.get("kind").and_then(|x| x.as_str()).unwrap_or("chat");
+                            if kind != "chat" {
+                                continue;
+                            }
+                            let mid = m
+                                .get("upstreamModelId")
+                                .and_then(|x| x.as_str())
+                                .or_else(|| m.get("id").and_then(|x| x.as_str()))
+                                .unwrap_or("");
+                            if mid.is_empty() {
+                                continue;
+                            }
+                            let full = format!("{}/{}", pid, mid);
+                            if seen.insert(full.clone()) {
+                                let label = m
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or(mid)
+                                    .to_string();
+                                items.push(ModelOption {
+                                    id: full,
+                                    provider: pid.to_string(),
+                                    name: label,
+                                    connected: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Provider terhubung dulu, lalu alfabetis.
+    items.sort_by(|a, b| {
+        (!a.connected, a.provider.to_lowercase(), a.id.to_lowercase()).cmp(&(
+            !b.connected,
+            b.provider.to_lowercase(),
+            b.id.to_lowercase(),
+        ))
+    });
+    Ok(items)
 }
 
 #[derive(serde::Serialize)]

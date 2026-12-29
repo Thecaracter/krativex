@@ -148,6 +148,7 @@ pub fn run() {
             gateway::gateway_restart,
             gateway::gateway_chat,
             gateway::gateway_combos,
+            gateway::gateway_models,
             gateway::import_router_db,
             updater::update_check,
             updater::update_download,

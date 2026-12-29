@@ -2,7 +2,7 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0b0c10">
 <title>Krativex</title>
@@ -58,13 +58,14 @@
   header .spacer { flex: 1; min-width: 4px; }
   .combo-chip {
     display: flex; align-items: center; gap: 5px;
-    max-width: 88px; padding: 6px 8px 6px 9px;
+    max-width: 112px; padding: 6px 8px 6px 9px;
     background: var(--surface); border: 1px solid var(--line);
     border-radius: 999px; color: var(--text); font-size: 11.5px; font-weight: 600;
     flex-shrink: 1; min-width: 0;
   }
   .combo-chip:active { border-color: var(--line-2); background: var(--surface-2); }
   .combo-chip .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .combo-chip.model .dot { background: var(--ok); }
   .combo-chip .label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .combo-chip svg { flex-shrink: 0; opacity: 0.55; }
   .btn-9r {
@@ -209,8 +210,13 @@
     background: var(--bg-2); width: 100%; max-height: 88%;
     border-radius: 24px 24px 0 0; border-top: 1px solid var(--line-2);
     padding: 8px 16px 18px; overflow-y: auto;
+    text-align: left; /* backdrop flex-end center tidak memengaruhi isi sheet */
     box-shadow: 0 -18px 50px rgba(0, 0, 0, 0.45);
     animation: sheetUp 0.22s ease-out;
+  }
+  .sheet {
+    /* Android edge-to-edge: sisakan ruang area gesture navigasi di bawah sheet. */
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   }
   @keyframes sheetUp { from { transform: translateY(26px); opacity: 0.4; } to { transform: translateY(0); opacity: 1; } }
   .sheet-handle { width: 40px; height: 4px; border-radius: 999px; background: var(--line-2); margin: 4px auto 12px; }
@@ -253,6 +259,35 @@
     box-shadow: 0 8px 22px rgba(255, 106, 61, 0.2);
   }
 
+  .picker-tabs {
+    display: flex; gap: 6px; margin: 8px 0 10px; padding: 4px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 13px;
+  }
+  .picker-tab {
+    flex: 1; border: none; background: transparent; color: var(--dim);
+    border-radius: 10px; padding: 10px 8px; font-size: 12.5px; font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+  .picker-tab.active {
+    background: var(--surface-2); color: var(--text);
+    box-shadow: inset 0 0 0 1px var(--line-2);
+  }
+  .picker-search {
+    width: 100%; background: var(--bg-2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 11px; padding: 10px 12px; font-size: 13.5px;
+    outline: none; font-family: inherit; margin-bottom: 4px;
+  }
+  .picker-search:focus { border-color: var(--accent); }
+  .picker-group {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin: 14px 2px 2px; font-size: 10.5px; text-transform: uppercase;
+    letter-spacing: 0.6px; color: var(--dim);
+  }
+  .picker-group .conn { color: var(--ok); }
+  .picker-group .unconn { color: var(--muted); }
+  .combo-item .item-name {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
   .combo-item {
     width: 100%; display: flex; align-items: center; justify-content: space-between;
     background: var(--surface); border: 1px solid var(--line);
@@ -392,16 +427,21 @@
   </div>
 </div>
 
-<!-- Pilih combo -->
+<!-- Pilih combo atau model langsung -->
 <div id="comboSheet" class="backdrop">
   <div class="sheet">
     <div class="sheet-handle"></div>
     <div class="sheet-top">
-      <h3>Pilih combo</h3>
+      <h3 id="pickerTitle">Pilih combo</h3>
       <button class="icon-btn" id="closeComboSheet">✕</button>
     </div>
-    <div class="sub">Combo = urutan fallback model/provider yang dipakai saat chat.</div>
-    <div id="comboList"></div>
+    <div class="picker-tabs" role="tablist">
+      <button class="picker-tab" id="tabCombo" role="tab" title="Pakai combo">Combo</button>
+      <button class="picker-tab" id="tabModel" role="tab" title="Pakai model langsung">Model</button>
+    </div>
+    <div class="sub" id="pickerSub">Combo = urutan fallback model/provider yang dipakai saat chat.</div>
+    <input id="pickerSearch" class="picker-search" placeholder="Cari combo / model..." autocomplete="off" spellcheck="false">
+    <div id="comboList" class="picker-list"></div>
   </div>
 </div>
 
@@ -459,8 +499,12 @@ let summary = localStorage.getItem("krativex_summary") || "";
 let history = [];
 let gatewayUp = false;
 let gatewayPort = 0;
+let gatewayMode = localStorage.getItem("krativex_mode") === "model" ? "model" : "combo";
 let comboName = localStorage.getItem("krativex_combo") || "";
+let modelName = localStorage.getItem("krativex_model") || "";
 let combos = [];
+let models = [];
+let pickerTab = gatewayMode;
 
 function welcomeHtml() {
   return `
@@ -484,10 +528,31 @@ function welcomeHtml() {
 
 msgs.innerHTML = welcomeHtml();
 
+function targetLabel() {
+  if (gatewayMode === "model") return modelName ? "model: " + modelName : "model";
+  return comboName ? "combo: " + comboName : "combo";
+}
+
 function updateHeader() {
   $("#statusDot").classList.toggle("on", gatewayUp);
   $("#gwStatusText").textContent = gatewayUp ? "lokal aktif" : "lokal mati";
-  $("#comboLabel").textContent = comboName || "combo";
+  const chip = $("#comboChip");
+  chip.classList.toggle("model", gatewayMode === "model");
+  $("#comboLabel").textContent = targetLabel();
+  chip.title = targetLabel() === "combo" || targetLabel() === "model"
+    ? "Pilih combo / model"
+    : "Aktif: " + targetLabel();
+}
+
+// Daftar model langsung (katalog router9 + registry provider yang terhubung).
+// Butuh mesin router9 lokal aktif; kalau gagal, daftar dikosongkan (bukan error fatal).
+async function loadModels() {
+  if (!gatewayUp || !window.__TAURI__) { models = []; return models; }
+  try {
+    const list = await window.__TAURI__.core.invoke("gateway_models");
+    models = Array.isArray(list) ? list : [];
+  } catch (e) { models = []; }
+  return models;
 }
 
 // Cek mesin router9 lokal (jalan di dalam app).
@@ -508,11 +573,13 @@ async function refreshGateway(retries) {
   }
   if (gatewayUp) {
     try { combos = await invoke("gateway_combos"); } catch (e) { combos = []; }
+    if (!Array.isArray(combos)) combos = [];
     // Belum ada pilihan combo tersimpan tapi DB punya combo -> pilih otomatis.
     if (!comboName && combos.length) {
       comboName = combos.includes("capek") ? "capek" : combos[0];
       localStorage.setItem("krativex_combo", comboName);
     }
+    await loadModels();
   }
   updateHeader();
   return gatewayUp;
@@ -654,8 +721,11 @@ function updateGwInfo() {
   el.classList.remove("ok", "bad");
   if (!window.__TAURI__) { el.textContent = "router9: (di luar app)"; return; }
   if (gatewayUp) {
-    el.textContent = "✅ AKTIF di 127.0.0.1:" + gatewayPort +
-      (combos.length ? " · combo: " + combos.join(", ") : " · belum ada combo (buka 9Router / import data)");
+    const comboList = combos.length
+      ? " · combo: " + (combos.length > 4 ? combos.slice(0, 4).join(", ") + ", …" : combos.join(", "))
+      : " · belum ada combo (buka 9Router / import data)";
+    el.textContent = "✅ AKTIF di 127.0.0.1:" + gatewayPort + comboList +
+      " · " + models.length + " model langsung tersedia";
     el.classList.add("ok");
   } else {
     el.textContent = "❌ belum jalan — coba buka ulang app";
@@ -691,30 +761,110 @@ $("#openDashboard").onclick = openDashboard;
 $("#openDashboardFromMenu").onclick = openDashboard;
 
 $("#comboChip").onclick = async () => {
-  if (!gatewayUp) await refreshGateway(2);
-  renderComboList();
+  klog("openPicker mode=" + gatewayMode);
+  await refreshGateway(gatewayUp ? 1 : 2);
+  pickerTab = gatewayMode;
+  $("#pickerSearch").value = "";
+  renderPicker();
   $("#comboSheet").classList.add("open");
 };
 
-function renderComboList() {
+function renderPicker() {
+  const isCombo = pickerTab === "combo";
+  $("#tabCombo").classList.toggle("active", isCombo);
+  $("#tabModel").classList.toggle("active", !isCombo);
+  $("#pickerTitle").textContent = isCombo ? "Pilih combo" : "Pilih model";
+  $("#pickerSub").textContent = isCombo
+    ? "Combo = urutan fallback model/provider yang dipakai saat chat."
+    : "Model langsung = satu model/provider tertentu tanpa combo. 'terhubung' = provider punya koneksi aktif di DB lokal.";
+  renderPickerList();
+}
+
+function renderPickerList() {
   const list = $("#comboList");
+  const q = ($("#pickerSearch").value || "").trim().toLowerCase();
   list.innerHTML = "";
-  if (!combos.length) {
-    list.innerHTML = `<div class="empty-box">Belum ada combo di database.
-      Tambahkan provider lalu buat combo di dashboard 9Router, atau import data.sqlite dari laptop.
-      <button class="mini-btn accent" id="comboOpenDashboard">Buka 9Router</button></div>`;
-    const b = $("#comboOpenDashboard");
-    if (b) b.onclick = openDashboard;
+
+  if (pickerTab === "combo") {
+    if (!combos.length) {
+      list.innerHTML = `<div class="empty-box">Belum ada combo di database.
+        Tambahkan provider lalu buat combo di dashboard 9Router, atau import data.sqlite dari laptop.
+        <button class="mini-btn accent" id="comboOpenDashboard">Buka 9Router</button></div>`;
+      const b = $("#comboOpenDashboard");
+      if (b) b.onclick = openDashboard;
+      return;
+    }
+    const filtered = combos.filter((n) => !q || n.toLowerCase().includes(q));
+    if (!filtered.length) {
+      list.innerHTML = `<div class="empty-box">Tidak ada combo yang cocok dengan "${esc(q)}".</div>`;
+      return;
+    }
+    filtered.forEach((name) => {
+      const btn = document.createElement("button");
+      const active = gatewayMode === "combo" && name === comboName;
+      btn.className = "combo-item" + (active ? " active" : "");
+      btn.innerHTML = `<span class="item-name">${esc(name)}</span>` +
+        (active ? `<span class="check">✓</span>` : "");
+      btn.onclick = () => {
+        gatewayMode = "combo";
+        comboName = name;
+        localStorage.setItem("krativex_mode", "combo");
+        localStorage.setItem("krativex_combo", comboName);
+        updateHeader();
+        closeSheets();
+      };
+      list.appendChild(btn);
+    });
     return;
   }
-  combos.forEach((name) => {
+
+  // Tab Model: daftar model langsung dari gateway_models.
+  if (!models.length) {
+    list.innerHTML = `<div class="empty-box">Belum ada daftar model.
+      Pastikan mesin 9Router lokal aktif, lalu muat ulang.
+      <button class="mini-btn accent" id="pickerReloadModels">Muat ulang model</button></div>`;
+    const b = $("#pickerReloadModels");
+    if (b) b.onclick = async () => {
+      b.textContent = "Memuat…";
+      await refreshGateway(2);
+      renderPicker();
+    };
+    return;
+  }
+  const filtered = models.filter((m) => {
+    if (!q) return true;
+    return (m.id || "").toLowerCase().includes(q)
+      || (m.provider || "").toLowerCase().includes(q)
+      || (m.name || "").toLowerCase().includes(q);
+  });
+  if (!filtered.length) {
+    list.innerHTML = `<div class="empty-box">Tidak ada model yang cocok dengan "${esc(q)}".</div>`;
+    return;
+  }
+  let lastProvider = null;
+  filtered.forEach((m) => {
+    const prov = m.provider || "lain";
+    if (prov !== lastProvider) {
+      lastProvider = prov;
+      const head = document.createElement("div");
+      head.className = "picker-group";
+      head.innerHTML = `<b>${esc(prov)}</b><span class="${m.connected ? "conn" : "unconn"}">` +
+        (m.connected ? "terhubung" : "belum terhubung") + `</span>`;
+      list.appendChild(head);
+    }
     const btn = document.createElement("button");
-    btn.className = "combo-item" + (name === comboName ? " active" : "");
-    btn.innerHTML = `<span>${name.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</span>` +
-      (name === comboName ? `<span class="check">✓</span>` : "");
+    const active = gatewayMode === "model" && modelName === m.id;
+    btn.className = "combo-item" + (active ? " active" : "");
+    const title = (m.name && m.name.toLowerCase() !== m.id.toLowerCase())
+      ? m.name + " · " + m.id
+      : m.id;
+    btn.innerHTML = `<span class="item-name">${esc(title)}</span>` +
+      (active ? `<span class="check">✓</span>` : "");
     btn.onclick = () => {
-      comboName = name;
-      localStorage.setItem("krativex_combo", comboName);
+      gatewayMode = "model";
+      modelName = m.id;
+      localStorage.setItem("krativex_mode", "model");
+      localStorage.setItem("krativex_model", modelName);
       updateHeader();
       closeSheets();
     };
@@ -722,9 +872,21 @@ function renderComboList() {
   });
 }
 
+$("#tabCombo").onclick = () => { pickerTab = "combo"; renderPicker(); };
+$("#tabModel").onclick = async () => {
+  pickerTab = "model";
+  renderPicker();
+  if (!models.length) {
+    await refreshGateway(gatewayUp ? 1 : 2);
+    renderPicker();
+  }
+};
+$("#pickerSearch").addEventListener("input", renderPickerList);
+
 $("#reloadCombos").onclick = async () => {
   await refreshGateway(3);
   updateGwInfo();
+  if ($("#comboSheet").classList.contains("open")) renderPicker();
 };
 
 // ── Dashboard 9Router (iframe ke gateway lokal, UI asli 9Router) ───────────
@@ -804,6 +966,7 @@ $("#importFile").addEventListener("change", async (e) => {
     }
     updateHeader();
     updateGwInfo();
+    refreshGateway(2).then(updateGwInfo);
   } catch (err) {
     btn.firstChild.textContent = "Import data.sqlite ";
     addMsg("bot", "❌ Import gagal: " + String(err).slice(0, 200));
@@ -876,15 +1039,30 @@ async function doSend() {
     addMsg("bot", "⚠️ Mesin 9Router lokal belum siap. Coba buka ulang app.");
     return;
   }
-  if (!comboName && combos.length) {
-    comboName = combos.includes("capek") ? "capek" : combos[0];
-    localStorage.setItem("krativex_combo", comboName);
-    updateHeader();
+  if (gatewayMode === "combo") {
+    if (!comboName && combos.length) {
+      comboName = combos.includes("capek") ? "capek" : combos[0];
+      localStorage.setItem("krativex_combo", comboName);
+      updateHeader();
+    }
+    if (!comboName) {
+      addMsg("bot", "Belum ada combo yang dipilih. Buka 9Router untuk menambah provider & membuat combo, atau import data.sqlite dari laptop. Atau tap tombol di header lalu pilih tab Model untuk pakai model langsung.");
+      return;
+    }
+  } else {
+    if (!modelName && models.length) {
+      const preferred = models.find(m => m.connected) || models[0];
+      modelName = preferred.id;
+      localStorage.setItem("krativex_model", modelName);
+      updateHeader();
+    }
+    if (!modelName) {
+      addMsg("bot", "Belum ada model yang dipilih. Tap tombol di header lalu pilih tab Model.");
+      $("#comboChip").click();
+      return;
+    }
   }
-  if (!comboName) {
-    addMsg("bot", "Belum ada combo yang dipilih. Buka 9Router untuk menambah provider & membuat combo, atau import data.sqlite dari laptop.");
-    return;
-  }
+  const targetModel = gatewayMode === "model" ? modelName : comboName;
 
   busy = true; sendBtn.disabled = true;
   input.value = ""; input.style.height = "auto";
@@ -900,13 +1078,14 @@ async function doSend() {
   try {
     const { invoke } = window.__TAURI__.core;
     const res = await invoke("gateway_chat", {
-      model: comboName,
+      model: targetModel,
       messages: history.slice(-20),
       system: buildSystemPrompt()
     });
     typing.remove();
     addMsg("bot", res.content);
-    addMeta("via 9Router · " + res.model_used +
+    addMeta("via 9Router · " + (gatewayMode === "model" ? "model " : "combo ") + targetModel +
+      " → " + res.model_used +
       (res.attempts.length ? " (fallback dari " + res.attempts.length + " gagal)" : ""));
     history.push({ role: "assistant", content: res.content });
     persistMemory();
@@ -926,7 +1105,7 @@ async function doSend() {
           ],
           system: "Kamu adalah memori internal Krativex. Hasilkan ringkasan saja."
         };
-        const sres = await invoke("gateway_chat", { model: comboName, ...sumReq });
+        const sres = await invoke("gateway_chat", { model: targetModel, ...sumReq });
         summary = sres.content.trim();
         history = recent;
         persistMemory();
