@@ -11,6 +11,7 @@ node_modules
 # Brief wajib AI agent — lokal saja, jangan pernah di-push
 /AGENTS.md
 /CLAUDE.md
+/ai/
 
 # Bundle dashboard 9Router asli diambil saat build CI (scripts/fetch-9router-dashboard.sh)
 # karena berisi kredensial OAuth publik upstream yang diblok push protection.
