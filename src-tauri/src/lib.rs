@@ -27,13 +27,29 @@ pub struct ChatResult {
 
 /// Mini-router: try every provider/model in order, fall back on failure.
 #[tauri::command]
-async fn chat(providers: Vec<Provider>, messages: Vec<ChatMessage>) -> Result<ChatResult, String> {
+async fn chat(
+    providers: Vec<Provider>,
+    messages: Vec<ChatMessage>,
+    system: Option<String>,
+) -> Result<ChatResult, String> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
 
     let mut attempts: Vec<String> = Vec::new();
+
+    // System prompt (peran agent + aturan) selalu jadi pesan pertama.
+    let mut full_messages: Vec<ChatMessage> = Vec::with_capacity(messages.len() + 1);
+    if let Some(sys) = system {
+        if !sys.trim().is_empty() {
+            full_messages.push(ChatMessage {
+                role: "system".into(),
+                content: sys,
+            });
+        }
+    }
+    full_messages.extend(messages);
 
     for provider in &providers {
         for model in &provider.models {
@@ -43,7 +59,7 @@ async fn chat(providers: Vec<Provider>, messages: Vec<ChatMessage>) -> Result<Ch
             );
             let body = serde_json::json!({
                 "model": model,
-                "messages": messages,
+                "messages": full_messages,
                 "stream": false
             });
 

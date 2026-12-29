@@ -124,6 +124,24 @@
     border: none; color: #fff; border-radius: 12px; padding: 14px;
     font-size: 15px; font-weight: 600; cursor: pointer; margin-top: 14px;
   }
+  .rule-card {
+    background: var(--bg-3); border: 1px solid var(--line);
+    border-radius: 14px; padding: 14px; margin-top: 10px;
+  }
+  .sec-label { display: block; font-size: 11px; color: var(--text-dim); margin: 10px 0 6px; text-transform: uppercase; letter-spacing: 0.5px; }
+  #rulesBox {
+    width: 100%; background: var(--bg-2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 9px; padding: 10px 11px; font-size: 13.5px;
+    outline: none; resize: vertical; font-family: inherit; line-height: 1.5;
+  }
+  #rulesBox:focus { border-color: var(--accent); }
+  .mem-info { font-size: 12px; color: var(--text-dim); margin-bottom: 8px; }
+  .mem-row { display: flex; gap: 8px; }
+  .mini-btn {
+    flex: 1; background: var(--bg-2); border: 1px solid var(--line);
+    color: var(--text-dim); border-radius: 9px; padding: 8px; font-size: 12px; cursor: pointer;
+  }
+  .mini-btn:active { color: var(--err); border-color: var(--err); }
   .sheet-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 </style>
 </head>
@@ -158,6 +176,18 @@
     <div class="sub">Dicoba berurutan dari atas — kalau satu limit/gagal, otomatis ganti ke bawahnya.</div>
     <div id="providerList"></div>
     <button id="addProvider">+ Tambah provider</button>
+
+    <div class="rule-card">
+      <label class="sec-label">Aturan agent (selalu dipatuhi tiap chat)</label>
+      <textarea id="rulesBox" rows="4" placeholder="contoh: selalu jawab singkat; pakai bahasa santai; project-ku React;"></textarea>
+      <label class="sec-label">Memory</label>
+      <div class="mem-info" id="memInfo"></div>
+      <div class="mem-row">
+        <button id="clearHistory" class="mini-btn">Hapus riwayat chat</button>
+        <button id="clearSummary" class="mini-btn">Hapus ringkasan</button>
+      </div>
+    </div>
+
     <button id="saveSettings">Simpan</button>
   </div>
 </div>
@@ -166,7 +196,43 @@
 const $ = (s) => document.querySelector(s);
 const msgs = $("#msgs");
 let providers = JSON.parse(localStorage.getItem("krativex_providers") || "[]");
+let rules = localStorage.getItem("krativex_rules") || "";
+let summary = localStorage.getItem("krativex_summary") || "";
 let history = [];
+
+// Muat ulang riwayat chat dari sesi sebelumnya (memory antar-sesi)
+try {
+  const saved = JSON.parse(localStorage.getItem("krativex_history") || "[]");
+  if (Array.isArray(saved) && saved.length) {
+    history = saved;
+    const w = msgs.querySelector(".welcome");
+    if (w) w.remove();
+    for (const m of history.slice(-30)) {
+      if (m.role === "user") addMsg("user", m.content);
+      else if (m.role === "assistant") addMsg("bot", m.content);
+    }
+  }
+} catch (e) { /* riwayat rusak -> mulai bersih */ }
+
+function persistMemory() {
+  localStorage.setItem("krativex_history", JSON.stringify(history.slice(-40)));
+  localStorage.setItem("krativex_summary", summary);
+}
+
+// Persona dasar Krativex — selalu dikirim sebagai system prompt
+function buildSystemPrompt() {
+  let p = `Kamu adalah Krativex, agent AI lokal yang berjalan di HP Android milik user.
+Bicaralah dengan santai dan jelas (bahasa Indonesia, kecuali user pakai bahasa lain).
+Jawaban singkat dan langsung ke inti. Kalau minta code, kasih code lengkap dan jelas.
+Kamu sadar kamu jalan di HP: tidak bisa menjalankan shell command di luar app.`;
+  if (rules.trim()) {
+    p += `\n\n# Aturan dari user (WAJIB dipatuhi):\n${rules.trim()}`;
+  }
+  if (summary.trim()) {
+    p += `\n\n# Ringkasan percakapan sebelumnya (memori jangka panjang):\n${summary.trim()}`;
+  }
+  return p;
+}
 
 const DEFAULT_PROVIDER = {
   name: "9Router",
@@ -203,7 +269,30 @@ function renderProviders() {
   });
 }
 
-$("#openSettings").onclick = () => { renderProviders(); $("#settings").classList.add("open"); };
+$("#openSettings").onclick = () => {
+  renderProviders();
+  $("#rulesBox").value = rules;
+  updateMemInfo();
+  $("#settings").classList.add("open");
+};
+
+function updateMemInfo() {
+  const s = summary ? summary.length + " karakter ringkasan tersimpan" : "ringkasan kosong";
+  $("#memInfo").textContent = history.length + " pesan riwayat · " + s;
+}
+
+$("#clearHistory").onclick = () => {
+  history = [];
+  localStorage.removeItem("krativex_history");
+  msgs.innerHTML = '<div class="welcome"><div class="big">⚒</div><h2>Selamat datang di Krativex</h2><p>Agent AI lokal yang nggak kenal limit.<br>Ketuk ⚙ untuk pasang provider pertama kamu.</p></div>';
+  updateMemInfo();
+};
+
+$("#clearSummary").onclick = () => {
+  summary = "";
+  localStorage.removeItem("krativex_summary");
+  updateMemInfo();
+};
 $("#closeSettings").onclick = () => $("#settings").classList.remove("open");
 $("#settings").onclick = (e) => { if (e.target.id === "settings") $("#settings").classList.remove("open"); };
 
@@ -228,6 +317,9 @@ $("#saveSettings").onclick = () => {
   });
   providers = out;
   localStorage.setItem("krativex_providers", JSON.stringify(providers));
+  rules = $("#rulesBox").value.trim();
+  localStorage.setItem("krativex_rules", rules);
+  updateMemInfo();
   $("#settings").classList.remove("open");
   if (providers.length === 0) {
     providers = [{ ...DEFAULT_PROVIDER }];
@@ -293,13 +385,37 @@ async function doSend() {
     const { invoke } = window.__TAURI__.core;
     const res = await invoke("chat", {
       providers: providers,
-      messages: history.slice(-20)
+      messages: history.slice(-20),
+      system: buildSystemPrompt()
     });
     typing.remove();
     addMsg("bot", res.content);
     addMeta("via " + res.provider_used + " · " + res.model_used +
       (res.attempts.length ? " (fallback dari " + res.attempts.length + " gagal)" : ""));
     history.push({ role: "assistant", content: res.content });
+    persistMemory();
+
+    // Memory rolling: kalau riwayat mulai panjang, minta model merangkum
+    // bagian lama jadi satu blok ringkasan (hemat konteks model gratis)
+    if (history.length > 20) {
+      const old = history.slice(0, history.length - 12);
+      const recent = history.slice(-12);
+      try {
+        const sres = await invoke("chat", {
+          providers: providers,
+          messages: [
+            { role: "user", content:
+              "Rangkum percakapan berikut jadi poin-poin penting (maks 150 kata), " +
+              "fokus: keputusan, preferensi user, dan info yang masih relevan.\n\n" +
+              old.map(m => m.role + ": " + m.content).join("\n") }
+          ],
+          system: "Kamu adalah memori internal Krativex. Hasilkan ringkasan saja."
+        });
+        summary = sres.content.trim();
+        history = recent;
+        persistMemory();
+      } catch (e) { /* gagal ringkas = biarkan, jangan ganggu chat */ }
+    }
   } catch (err) {
     typing.remove();
     addMsg("bot", "❌ Semua provider gagal.");
