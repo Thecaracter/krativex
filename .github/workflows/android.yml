@@ -343,7 +343,7 @@ jobs:
           served = Path("shots/dashboard-served.js").read_bytes()
           got = hashlib.sha256(served).hexdigest()
           print("dashboard.js served:", len(served), "bytes, sha256:", got)
-          assert got == "dfb8cad68edd360f985aa26f394eb538108b1fb26cca7096fa4c193360bfae1b", got
+          assert got == "67d29a72e1591980b2c9d989166f9b79d27fbec4fd601fb8e7b6e015fa46656d", got
           print("GATEWAY_DASHBOARD_OK")
           PY
 

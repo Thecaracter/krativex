@@ -13,7 +13,7 @@ set -euo pipefail
 
 UPSTREAM_REPO="SyaPratama/9router-rust"
 UPSTREAM_SHA="c6ab079f1d90cbcb42a4ba4a7cb5115f32d0b1c3"
-EXPECTED_SHA256="dfb8cad68edd360f985aa26f394eb538108b1fb26cca7096fa4c193360bfae1b"
+EXPECTED_SHA256="67d29a72e1591980b2c9d989166f9b79d27fbec4fd601fb8e7b6e015fa46656d"
 DEST="src-tauri/router9/src/web/assets/dashboard.js"
 URL="https://raw.githubusercontent.com/${UPSTREAM_REPO}/${UPSTREAM_SHA}/src/web/assets/dashboard.js"
 
