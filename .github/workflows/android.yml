@@ -107,13 +107,13 @@ jobs:
       - name: Install system image + tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;x86_64;default" "emulator" "platform-tools" 2>&1 | tail -8
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis;x86_64" "emulator" "platform-tools" 2>&1 | tail -8
           echo "=== TERINSTALL: ==="
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed 2>&1 | grep -E "system-images|emulator|platform-tools|platforms" || echo "(kosong!)"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --list_installed 2>&1 | grep -E "system-images|emulator|platform-tools" || echo "(kosong!)"
 
       - name: Boot emulator (manual, full logging)
         run: |
-          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "system-images;android-30;x86_64;default" -d pixel_5 --force
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force
           adb start-server
           "$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -accel on > emu.log 2>&1 &
           echo $! > emu.pid
