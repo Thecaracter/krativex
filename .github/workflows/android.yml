@@ -98,27 +98,39 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -al /dev/kvm
 
-      - name: Run in Android emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 30
-          arch: x86_64
-          profile: pixel_5
-          ram-size: 2048M
-          disable-linux-hw-accel: false
-          pre-emulator-launch-script: adb start-server
-          emulator-options: -gpu swiftshader_indirect -no-audio -no-boot-anim
-          script: |
-            adb install -r apk/app-x86_64-release.apk
-            adb shell am start -n com.krativex.app/.MainActivity
-            sleep 10
-            mkdir -p shots
-            adb exec-out screencap -p > shots/01-home.png
-            if adb shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
-            adb shell input tap 1010 130
-            sleep 3
-            adb exec-out screencap -p > shots/02-after-tap.png
-            adb logcat -d > shots/logcat.txt || true
+      - name: Install system image + tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-30;x86_64;default" "emulator" "platform-tools" > /dev/null
+
+      - name: Boot emulator (manual, full logging)
+        run: |
+          echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "system-images;android-30;x86_64;default" -d pixel_5 --force
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -accel on > emu.log 2>&1 &
+          echo $! > emu.pid
+          boot=""
+          for i in $(seq 1 90); do
+            boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            if [ "$boot" = "1" ]; then echo "BOOTED setelah $((i*5)) detik"; break; fi
+            if ! kill -0 "$(cat emu.pid)" 2>/dev/null; then echo "=== EMULATOR MATI, log: ==="; cat emu.log; exit 1; fi
+            sleep 5
+          done
+          if [ "$boot" != "1" ]; then echo "=== BOOT TIMEOUT, log: ==="; cat emu.log; exit 1; fi
+
+      - name: Install app + smoke test
+        run: |
+          ls apk/
+          adb install -r apk/app-x86_64-release.apk
+          adb shell am start -n com.krativex.app/.MainActivity
+          sleep 12
+          mkdir -p shots
+          adb exec-out screencap -p > shots/01-home.png
+          if adb shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
+          adb shell input tap 1010 130
+          sleep 3
+          adb exec-out screencap -p > shots/02-after-tap.png
+          adb logcat -d > shots/logcat.txt || true
 
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
