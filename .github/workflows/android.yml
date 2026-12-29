@@ -76,7 +76,7 @@ jobs:
 
   emulator-test:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Download x86_64 APK
@@ -84,6 +84,11 @@ jobs:
         with:
           name: krativex-apk
           path: apk
+
+      - name: Install emulator system libraries
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2t64 || sudo apt-get install -y libpulse0 libgl1 libnss3 libasound2
 
       - name: Fix KVM permissions
         run: |
