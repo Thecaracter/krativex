@@ -72,7 +72,13 @@ pub async fn start(app: &tauri::AppHandle) -> Result<u16, String> {
 }
 
 pub async fn stop() {
-    if let Some(tx) = SHUTDOWN_TX.lock().unwrap().take() {
+    // Ambil sender di dalam scope sempit — MutexGuard nggak boleh
+    // menyeberang .await (future harus Send buat tauri command).
+    let tx = {
+        let mut guard = SHUTDOWN_TX.lock().unwrap();
+        guard.take()
+    };
+    if let Some(tx) = tx {
         let _ = tx.send(true);
         // beri waktu task lama melepas port
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
