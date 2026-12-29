@@ -113,13 +113,14 @@ jobs:
 
       - name: Boot emulator (manual, full logging)
         run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force
-          adb start-server
+          "$ADB" start-server
           "$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -accel on > emu.log 2>&1 &
           echo $! > emu.pid
           boot=""
           for i in $(seq 1 90); do
-            boot=$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            boot=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             if [ "$boot" = "1" ]; then echo "BOOTED setelah $((i*5)) detik"; break; fi
             if ! kill -0 "$(cat emu.pid)" 2>/dev/null; then echo "=== EMULATOR MATI, log: ==="; cat emu.log; exit 1; fi
             sleep 5
@@ -128,17 +129,18 @@ jobs:
 
       - name: Install app + smoke test
         run: |
+          ADB="$ANDROID_HOME/platform-tools/adb"
           ls apk/
-          adb install -r apk/app-x86_64-release.apk
-          adb shell am start -n com.krativex.app/.MainActivity
+          "$ADB" install -r apk/app-x86_64-release.apk
+          "$ADB" shell am start -n com.krativex.app/.MainActivity
           sleep 12
           mkdir -p shots
-          adb exec-out screencap -p > shots/01-home.png
-          if adb shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
-          adb shell input tap 1010 130
+          "$ADB" exec-out screencap -p > shots/01-home.png
+          if "$ADB" shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
+          "$ADB" shell input tap 1010 130
           sleep 3
-          adb exec-out screencap -p > shots/02-after-tap.png
-          adb logcat -d > shots/logcat.txt || true
+          "$ADB" exec-out screencap -p > shots/02-after-tap.png
+          "$ADB" logcat -d > shots/logcat.txt || true
 
       - name: Upload screenshots
         uses: actions/upload-artifact@v4
