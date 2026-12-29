@@ -302,6 +302,31 @@ jobs:
           echo "=== LAUNCH ==="
           "$ADB" shell monkey -p com.krativex.app -c android.intent.category.LAUNCHER 1 || "$ADB" shell am start -n com.krativex.app/.MainActivity
           mkdir -p shots
+          # Helper tap tombol berdasarkan UI tree asli (bukan koordinat tebakan):
+          # uiautomator dump mengekspos tombol WebView (class Button + text) beserta bounds-nya.
+          cat > "$RUNNER_TEMP/tap_label.py" <<'PY'
+          import re
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse("shots/ui-tap.xml").getroot()
+          label = sys.argv[1]
+          for node in root.iter("node"):
+              if node.get("class") == "android.widget.Button" and node.get("text") == label:
+                  x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+                  print((x1 + x2) // 2, (y1 + y2) // 2)
+                  sys.exit(0)
+          print(f"tombol '{label}' tidak ditemukan di UI tree", file=sys.stderr)
+          sys.exit(1)
+          PY
+          tap_label() {
+            local label="$1" xml="/sdcard/ui-tap.xml"
+            "$ADB" shell uiautomator dump "$xml" > /dev/null
+            "$ADB" shell cat "$xml" > shots/ui-tap.xml
+            local xy
+            xy=$(python3 "$RUNNER_TEMP/tap_label.py" "$label")
+            echo "tap tombol '$label' di ($xy)"
+            "$ADB" shell input tap $xy
+          }
           alive=""
           for i in $(seq 1 12); do
             sleep 5
@@ -369,8 +394,7 @@ jobs:
           grep "krativex-update" shots/logcat.txt | tail -5
 
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
-          # Header punya inset status bar native (~66px): tombol 9Router ada di tengah header.
-          "$ADB" shell input tap 834 150
+          tap_label "9Router"
           sleep 12
           "$ADB" exec-out screencap -p > shots/02-dashboard.png
           "$ADB" shell uiautomator dump /sdcard/ui-after.xml > /dev/null 2>&1 || echo "(dump ui-after gagal — lanjut)"
@@ -380,7 +404,7 @@ jobs:
           if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -15; else echo "(tidak ada log krativex-ui)"; fi
 
           echo "=== TUTUP DASHBOARD (tombol back) ==="
-          "$ADB" shell input tap 66 132
+          tap_label "Kembali"
           sleep 3
           "$ADB" exec-out screencap -p > shots/03-kembali.png
           "$ADB" shell uiautomator dump /sdcard/ui-back.xml > /dev/null 2>&1 || echo "(dump ui-back gagal — lanjut)"
@@ -390,7 +414,7 @@ jobs:
           if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -15; else echo "(tidak ada log krativex-ui)"; fi
 
           echo "=== BUKA MENU KRATIVEX ==="
-          "$ADB" shell input tap 1003 150
+          tap_label "Menu Krativex"
           sleep 3
           "$ADB" exec-out screencap -p > shots/04-menu.png
           "$ADB" shell uiautomator dump /sdcard/ui-menu.xml > /dev/null 2>&1 || echo "(dump ui-menu gagal — lanjut)"
@@ -422,14 +446,25 @@ jobs:
           )
           assert home_vs_back < 0.05, "Tombol back dashboard tidak mengembalikan ke chat"
           assert home_vs_menu > 0.05, "Menu Krativex tidak terbuka dari tombol header kanan"
+
+          from pathlib import Path
+          after_xml = Path("shots/ui-after.xml").read_text(encoding="utf-8", errors="replace")
+          back_xml = Path("shots/ui-back.xml").read_text(encoding="utf-8", errors="replace")
+          menu_xml = Path("shots/ui-menu.xml").read_text(encoding="utf-8", errors="replace")
+          assert "9Router Dashboard" in after_xml and "Kembali" in after_xml, (
+              "Header overlay dashboard tidak terlihat di accessibility tree"
+          )
+          assert "API Endpoint" in after_xml and "AI Infrastructure Management" in after_xml, (
+              "Isi dashboard 9Router asli tidak termuat di iframe — lihat shots/02-dashboard.png"
+          )
+          assert "9Router Dashboard" not in back_xml, "Overlay dashboard masih ada setelah tap Kembali"
+          assert "Selamat datang di Krativex" in back_xml, "Layar chat home tidak kembali setelah tap Kembali"
+          assert "Update aplikasi" in menu_xml and "Mesin 9Router lokal" in menu_xml, (
+              "Sheet Menu Krativex tidak terbuka / isinya tidak lengkap"
+          )
+          print("UI_TREE_DASHBOARD_BACK_MENU_OK")
           print("UI_DASHBOARD_MENU_OK")
           PY
-
-          if grep -q "9Router Dashboard" shots/ui-after.xml 2>/dev/null; then
-            echo "DASHBOARD_UI_OK (terlihat di accessibility tree)"
-          else
-            echo "CATATAN: teks dashboard tidak terbaca di accessibility tree — bukti utama dari screenshot + pixel diff"
-          fi
 
       - name: Upload screenshots
         if: always()
