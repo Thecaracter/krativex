@@ -140,7 +140,15 @@
   .mini-btn {
     flex: 1; background: var(--bg-2); border: 1px solid var(--line);
     color: var(--text-dim); border-radius: 9px; padding: 8px; font-size: 12px; cursor: pointer;
+    text-align: center; display: inline-block;
   }
+  .import-btn:active { color: var(--accent); border-color: var(--accent); }
+  #comboBox {
+    width: 100%; background: var(--bg-2); border: 1px solid var(--line);
+    color: var(--text); border-radius: 9px; padding: 10px 11px; font-size: 13.5px;
+    outline: none; margin-bottom: 8px;
+  }
+  #comboBox:focus { border-color: var(--accent); }
   .mini-btn:active { color: var(--err); border-color: var(--err); }
   .sheet-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 </style>
@@ -178,6 +186,19 @@
     <button id="addProvider">+ Tambah provider</button>
 
     <div class="rule-card">
+      <label class="sec-label">Mesin router9 (lokal, di dalam app)</label>
+      <div class="mem-info" id="gwInfo">mengecek…</div>
+      <label class="sec-label">Combo yang dipakai</label>
+      <input id="comboBox" placeholder="mis. capek atau freetier" />
+      <div class="mem-row">
+        <button id="reloadCombos" class="mini-btn">Muat ulang combo</button>
+        <label class="mini-btn import-btn">Import data.sqlite
+          <input type="file" id="importFile" accept=".sqlite,.db,.sqlite3" style="display:none">
+        </label>
+      </div>
+    </div>
+
+    <div class="rule-card">
       <label class="sec-label">Aturan agent (selalu dipatuhi tiap chat)</label>
       <textarea id="rulesBox" rows="4" placeholder="contoh: selalu jawab singkat; pakai bahasa santai; project-ku React;"></textarea>
       <label class="sec-label">Memory</label>
@@ -199,6 +220,26 @@ let providers = JSON.parse(localStorage.getItem("krativex_providers") || "[]");
 let rules = localStorage.getItem("krativex_rules") || "";
 let summary = localStorage.getItem("krativex_summary") || "";
 let history = [];
+let gatewayUp = false;
+let gatewayPort = 0;
+let comboName = localStorage.getItem("krativex_combo") || "";
+let combos = [];
+
+// Cek mesin router9 lokal (jalan di dalam app)
+(async () => {
+  try {
+    const { invoke } = window.__TAURI__.core;
+    const st = await invoke("gateway_status");
+    gatewayUp = st.running;
+    gatewayPort = st.port;
+    if (gatewayUp) {
+      combos = await invoke("gateway_combos").catch(() => []);
+      addMeta("⚙ router9 lokal AKTIF di port " + st.port +
+        (combos.length ? " · combo: " + combos.join(", ") : "") +
+        (comboName ? " · dipakai: " + comboName : " · set di ⚙"));
+    }
+  } catch (e) { /* di luar tauri (test browser) — abaikan */ }
+})();
 
 // Muat ulang riwayat chat dari sesi sebelumnya (memory antar-sesi)
 try {
@@ -272,9 +313,63 @@ function renderProviders() {
 $("#openSettings").onclick = () => {
   renderProviders();
   $("#rulesBox").value = rules;
+  $("#comboBox").value = comboName;
   updateMemInfo();
+  updateGwInfo();
   $("#settings").classList.add("open");
 };
+
+function updateGwInfo() {
+  const el = $("#gwInfo");
+  if (!window.__TAURI__) { el.textContent = "router9: (di luar app)"; return; }
+  el.textContent = gatewayUp
+    ? ("✅ AKTIF · 127.0.0.1:" + gatewayPort +
+       (combos.length ? " · combo tersedia: " + combos.join(", ") : " · (belum ada combo — import data)"))
+    : "❌ belum jalan — coba buka ulang app";
+}
+
+$("#reloadCombos").onclick = async () => {
+  try {
+    const { invoke } = window.__TAURI__.core;
+    combos = await invoke("gateway_combos");
+    updateGwInfo();
+  } catch (e) { updateGwInfo(); }
+};
+
+$("#importFile").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const btn = document.querySelector(".import-btn");
+  btn.textContent = "Membaca…";
+  try {
+    const buf = await file.arrayBuffer();
+    let bin = "";
+    const bytes = new Uint8Array(buf);
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    const b64 = btoa(bin);
+    const { invoke } = window.__TAURI__.core;
+    const rep = await invoke("import_router_db", { dataBase64: b64 });
+    gatewayUp = true;
+    combos = rep.combos;
+    btn.textContent = "Import data.sqlite";
+    addMsg("bot", "✅ Import sukses!\n" +
+      "• Provider: " + rep.providers_total + " (diadaptasi: " + rep.providers_adapted + ")\n" +
+      "• Combo: " + (rep.combos.join(", ") || "-"));
+    if (rep.combos.length && !comboName) {
+      comboName = rep.combos.includes("capek") ? "capek" : rep.combos[0];
+      localStorage.setItem("krativex_combo", comboName);
+      $("#comboBox").value = comboName;
+    }
+    updateGwInfo();
+  } catch (err) {
+    btn.textContent = "Import data.sqlite";
+    addMsg("bot", "❌ Import gagal: " + String(err).slice(0, 200));
+  }
+  e.target.value = "";
+});
 
 function updateMemInfo() {
   const s = summary ? summary.length + " karakter ringkasan tersimpan" : "ringkasan kosong";
@@ -319,6 +414,8 @@ $("#saveSettings").onclick = () => {
   localStorage.setItem("krativex_providers", JSON.stringify(providers));
   rules = $("#rulesBox").value.trim();
   localStorage.setItem("krativex_rules", rules);
+  comboName = $("#comboBox").value.trim();
+  localStorage.setItem("krativex_combo", comboName);
   updateMemInfo();
   $("#settings").classList.remove("open");
   if (providers.length === 0) {
@@ -383,11 +480,27 @@ async function doSend() {
 
   try {
     const { invoke } = window.__TAURI__.core;
-    const res = await invoke("chat", {
-      providers: providers,
-      messages: history.slice(-20),
-      system: buildSystemPrompt()
-    });
+    let res;
+    // Prioritas: mesin router9 lokal (combo + fallback 9router asli)
+    if (gatewayUp && comboName) {
+      try {
+        res = await invoke("gateway_chat", {
+          model: comboName,
+          messages: history.slice(-20),
+          system: buildSystemPrompt()
+        });
+      } catch (gwErr) {
+        addMeta("router9 gagal: " + String(gwErr).slice(0, 120) + " — coba provider manual", true);
+        res = null;
+      }
+    }
+    if (!res) {
+      res = await invoke("chat", {
+        providers: providers,
+        messages: history.slice(-20),
+        system: buildSystemPrompt()
+      });
+    }
     typing.remove();
     addMsg("bot", res.content);
     addMeta("via " + res.provider_used + " · " + res.model_used +

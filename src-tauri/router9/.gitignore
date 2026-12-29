@@ -1,0 +1,29 @@
+# Rust build artifacts
+/target/
+*.rs.bk
+
+# Frontend node_modules
+node_modules/
+dist/
+
+# Environment
+.env*
+!.env.example
+
+# Data & logs
+data/
+logs/
+debug.log
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.pem
+
+# Local working dirs
+.claude/
+.scratch/
+.cursor/

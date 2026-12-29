@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+mod gateway;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ChatMessage {
     pub role: String,
@@ -128,7 +130,26 @@ fn greet(name: &str) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![chat, greet])
+        .invoke_handler(tauri::generate_handler![
+            chat,
+            greet,
+            gateway::gateway_status,
+            gateway::gateway_restart,
+            gateway::gateway_chat,
+            gateway::gateway_combos,
+            gateway::import_router_db
+        ])
+        .setup(|app| {
+            // Nyalakan mesin router9 di background saat app dibuka.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                match gateway::start(&handle).await {
+                    Ok(port) => println!("Krativex gateway jalan di 127.0.0.1:{}", port),
+                    Err(e) => eprintln!("gateway gagal start: {}", e),
+                }
+            });
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
