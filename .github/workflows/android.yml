@@ -104,7 +104,7 @@ jobs:
           print("build.gradle.kts sudah dipatch dengan signing release")
           PY
 
-      - name: Build APK (universal: arm64 + armv7 + x86_64, signed)
+      - name: Build APK universal (arm64 + armv7 + x86_64, signed)
         run: tauri android build --apk --target aarch64 --target armv7 --target x86_64
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
