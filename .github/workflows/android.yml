@@ -134,15 +134,28 @@ jobs:
       - name: Install app + smoke test
         run: |
           ADB="$ANDROID_HOME/platform-tools/adb"
+          "$ADB" wait-for-device
           find apk -name "*.apk"
           APK_PATH=$(find apk -name "*x86_64*.apk" | head -1)
           echo "PAKAI: $APK_PATH"
-          "$ADB" install -r "$APK_PATH"
-          "$ADB" shell am start -n com.krativex.app/.MainActivity
-          sleep 12
+          "$ADB" install -r "$APK_PATH" || "$ADB" install "$APK_PATH"
+          echo "=== LAUNCH ==="
+          "$ADB" shell monkey -p com.krativex.app -c android.intent.category.LAUNCHER 1 || "$ADB" shell am start -n com.krativex.app/.MainActivity
           mkdir -p shots
+          alive=""
+          for i in $(seq 1 12); do
+            sleep 5
+            if "$ADB" shell pidof com.krativex.app > /dev/null 2>&1; then
+              alive=1; echo "APP_ALIVE (setelah $((i*5)) detik)"; break
+            fi
+          done
+          sleep 5
           "$ADB" exec-out screencap -p > shots/01-home.png
-          if "$ADB" shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
+          "$ADB" logcat -d > shots/logcat.txt || true
+          if [ "$alive" != "1" ]; then
+            echo "APP_DEAD - lihat shots/logcat.txt"
+            exit 1
+          fi
           "$ADB" shell input tap 1010 130
           sleep 3
           "$ADB" exec-out screencap -p > shots/02-after-tap.png
