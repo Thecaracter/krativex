@@ -128,6 +128,14 @@ fn greet(name: &str) -> String {
     format!("Halo, {}! Selamat datang di Krativex.", name)
 }
 
+// Diagnostik UI -> logcat (tag RustStdoutStderr, prefix [krativex-ui]).
+// Dipakai smoke test emulator untuk membuktikan posisi tombol & event klik nyata.
+#[tauri::command]
+fn ui_log(msg: String) {
+    let one_line = msg.replace(['\n', '\r'], " ");
+    eprintln!("[krativex-ui] {}", one_line);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -135,6 +143,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             chat,
             greet,
+            ui_log,
             gateway::gateway_status,
             gateway::gateway_restart,
             gateway::gateway_chat,

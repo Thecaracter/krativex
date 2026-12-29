@@ -315,8 +315,15 @@ jobs:
             exit 1
           fi
           sleep 6
+          echo "=== UKURAN LAYAR ==="
+          "$ADB" shell wm size
+          "$ADB" shell wm density
           "$ADB" exec-out screencap -p > shots/01-home.png
+          "$ADB" shell uiautomator dump /sdcard/ui-home.xml > /dev/null 2>&1 || echo "(dump ui-home gagal — lanjut)"
+          "$ADB" shell cat /sdcard/ui-home.xml > shots/ui-home.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
+          echo "=== UI LOG (boot) ==="
+          if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -12; else echo "(tidak ada log krativex-ui saat boot)"; fi
 
           echo "=== CEK GATEWAY + DASHBOARD 9ROUTER (adb forward) ==="
           "$ADB" forward tcp:20128 tcp:20128
@@ -366,19 +373,28 @@ jobs:
           "$ADB" shell input tap 834 150
           sleep 12
           "$ADB" exec-out screencap -p > shots/02-dashboard.png
-          "$ADB" shell uiautomator dump /sdcard/ui-after.xml > /dev/null 2>&1 || true
+          "$ADB" shell uiautomator dump /sdcard/ui-after.xml > /dev/null 2>&1 || echo "(dump ui-after gagal — lanjut)"
           "$ADB" shell cat /sdcard/ui-after.xml > shots/ui-after.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
+          echo "=== UI LOG (setelah tap 9Router) ==="
+          if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -15; else echo "(tidak ada log krativex-ui)"; fi
 
           echo "=== TUTUP DASHBOARD (tombol back) ==="
           "$ADB" shell input tap 66 132
           sleep 3
           "$ADB" exec-out screencap -p > shots/03-kembali.png
+          "$ADB" shell uiautomator dump /sdcard/ui-back.xml > /dev/null 2>&1 || echo "(dump ui-back gagal — lanjut)"
+          "$ADB" shell cat /sdcard/ui-back.xml > shots/ui-back.xml 2>/dev/null || true
+          "$ADB" logcat -d > shots/logcat.txt || true
+          echo "=== UI LOG (setelah tap back) ==="
+          if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -15; else echo "(tidak ada log krativex-ui)"; fi
 
           echo "=== BUKA MENU KRATIVEX ==="
           "$ADB" shell input tap 1003 150
           sleep 3
           "$ADB" exec-out screencap -p > shots/04-menu.png
+          "$ADB" shell uiautomator dump /sdcard/ui-menu.xml > /dev/null 2>&1 || echo "(dump ui-menu gagal — lanjut)"
+          "$ADB" shell cat /sdcard/ui-menu.xml > shots/ui-menu.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
 
           python3 - <<'PY'
@@ -416,6 +432,7 @@ jobs:
           fi
 
       - name: Upload screenshots
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: krativex-screenshots

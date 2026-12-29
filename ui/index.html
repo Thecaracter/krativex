@@ -427,6 +427,32 @@
 
 <script>
 const $ = (s) => document.querySelector(s);
+
+// ── Diagnostik UI -> logcat (RustStdoutStderr, prefix [krativex-ui]) ────────
+function klog(msg) {
+  if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+    window.__TAURI__.core.invoke("ui_log", { msg: String(msg) })
+      .catch((e) => console.error("klog gagal", e));
+  }
+}
+function logLayout(tag) {
+  const box = (sel) => {
+    const el = $(sel);
+    if (!el) return sel + "=null";
+    const b = el.getBoundingClientRect();
+    return sel + "@" + [b.left, b.top, b.width, b.height].map((v) => Math.round(v * 10) / 10).join(",");
+  };
+  klog(tag + " vp=" + window.innerWidth + "x" + window.innerHeight +
+    " dpr=" + window.devicePixelRatio + " screen=" + window.screen.width + "x" + window.screen.height +
+    " " + box("#openDashboard") + " " + box("#openSettings") + " " + box("#closeDashboard") + " " + box("#dashboardView"));
+}
+if (window.__TAURI__ && window.__TAURI__.core) {
+  document.addEventListener("click", (e) => {
+    const t = e.target;
+    klog("click " + (t && (t.id || t.tagName)) + " (" + Math.round(e.clientX) + "," + Math.round(e.clientY) + ")");
+  }, true);
+  setTimeout(() => logLayout("boot"), 400);
+}
 const msgs = $("#msgs");
 let rules = localStorage.getItem("krativex_rules") || "";
 let summary = localStorage.getItem("krativex_summary") || "";
@@ -643,6 +669,7 @@ function updateMemInfo() {
 }
 
 function openMenu() {
+  klog("openMenu");
   $("#rulesBox").value = rules;
   updateMemInfo();
   updateGwInfo();
@@ -702,6 +729,7 @@ $("#reloadCombos").onclick = async () => {
 
 // ── Dashboard 9Router (iframe ke gateway lokal, UI asli 9Router) ───────────
 async function openDashboard() {
+  klog("openDashboard");
   closeSheets();
   // Selalu cek ulang: port bisa berubah setelah restart/import.
   const ok = await refreshGateway(gatewayUp ? 2 : 4);
@@ -713,12 +741,15 @@ async function openDashboard() {
   const url = "http://127.0.0.1:" + gatewayPort + "/dashboard";
   $("#dashLoading").classList.add("show");
   $("#dashboardView").classList.add("open");
+  logLayout("dash-open");
   if (frame.src !== url) frame.src = url;
   else frame.src = url + "?t=" + Date.now();
 }
 
 $("#closeDashboard").onclick = async () => {
+  klog("closeDashboard clicked");
   $("#dashboardView").classList.remove("open");
+  logLayout("dash-close");
   $("#dashFrame").src = "about:blank";
   await refreshGateway(2);
   updateHeader();
