@@ -114,7 +114,11 @@ jobs:
       - name: Boot emulator (manual, full logging)
         run: |
           ADB="$ANDROID_HOME/platform-tools/adb"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           echo "no" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n test -k "system-images;android-34;google_apis;x86_64" -d pixel_5 --force
+          echo "=== ISI AVD HOME: ==="
+          ls -la "$ANDROID_AVD_HOME"
           "$ADB" start-server
           "$ANDROID_HOME/emulator/emulator" -avd test -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -accel on > emu.log 2>&1 &
           echo $! > emu.pid
