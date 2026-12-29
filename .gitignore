@@ -4,3 +4,6 @@ node_modules
 *.apk
 *.aab
 .DS_Store
+
+# Dokumentasi kerja — lokal saja, jangan di-push
+/docs
