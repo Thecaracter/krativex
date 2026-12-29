@@ -859,6 +859,27 @@ jobs:
           sleep 3
           "$ADB" exec-out screencap -p > shots/upd-02-progress.png
 
+          echo "=== CEK APAKAH DOWNLOAD DIMULAI ==="
+          started=""
+          for i in $(seq 1 10); do
+            "$ADB" logcat -d > shots/logcat-updater.txt || true
+            if grep -q "krativex-update] mulai download APK update" shots/logcat-updater.txt; then started=1; break; fi
+            sleep 1
+          done
+          if [ "$started" != "1" ]; then
+            echo "=== DOWNLOAD TIDAK DIMULAI — buka Menu Krativex untuk membaca pesan error di UI ==="
+            "$ADB" logcat -d > shots/logcat-updater.txt || true
+            grep -E "krativex-update|krativex-ui|RustStdoutStderr" shots/logcat-updater.txt | tail -25 || true
+            tap_label_upd "Menu Krativex"
+            sleep 2
+            "$ADB" exec-out screencap -p > shots/upd-02b-error.png || true
+            "$ADB" shell uiautomator dump /sdcard/ui-upd-menu.xml > /dev/null 2>&1 || true
+            "$ADB" shell cat /sdcard/ui-upd-menu.xml > shots/ui-upd-menu.xml 2>/dev/null || true
+            echo "=== TEKS UI YANG MENGANDUNG PESAN ERROR/UPDATE ==="
+            grep -o 'text="[^"]*"' shots/ui-upd-menu.xml 2>/dev/null | grep -iE 'update|gagal|error|versi|download' || true
+            exit 1
+          fi
+
           echo "=== TUNGGU DOWNLOAD + CHECKSUM + INSTALLER ==="
           upd_ok=""
           for i in $(seq 1 90); do
