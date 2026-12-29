@@ -632,11 +632,16 @@ async function checkUpdate(manual) {
 async function installUpdate() {
   if (!updateData) return;
   if (!window.__TAURI__) { setUpdateInfo("update hanya jalan di dalam aplikasi Android"); return; }
-  const { invoke, event } = window.__TAURI__;
+  // Tauri v2: invoke ada di window.__TAURI__.core (BUKAN window.__TAURI__.invoke).
+  // Bug v0.3.0/v0.3.1: destructuring `invoke` dari window.__TAURI__ -> undefined ->
+  // "TypeError: invoke is not a function" sebelum update_download dipanggil.
+  const invoke = window.__TAURI__.core.invoke;
+  const event = window.__TAURI__.event;
   const btn = $("#updateGo");
   if (btn.disabled) return;
   btn.disabled = true;
   btn.textContent = "Menyiapkan…";
+  klog("installUpdate mulai v" + updateData.latest);
   const releaseProgress = () => {
     if (unlistenProgress) {
       try { unlistenProgress(); } catch (e) { /* sudah lepas */ }
@@ -646,15 +651,21 @@ async function installUpdate() {
   try {
     releaseProgress();
     if (event && event.listen) {
-      unlistenProgress = await event.listen("update-progress", (ev) => {
-        const p = ev.payload || {};
-        if (p.total > 0) {
-          const pct = Math.min(100, Math.round((p.done / p.total) * 100));
-          btn.textContent = "Download " + pct + "%";
-        } else if (p.done > 0) {
-          btn.textContent = "Download " + (p.done / 1048576).toFixed(1) + " MB";
-        }
-      });
+      try {
+        unlistenProgress = await event.listen("update-progress", (ev) => {
+          const p = ev.payload || {};
+          if (p.total > 0) {
+            const pct = Math.min(100, Math.round((p.done / p.total) * 100));
+            btn.textContent = "Download " + pct + "%";
+          } else if (p.done > 0) {
+            btn.textContent = "Download " + (p.done / 1048576).toFixed(1) + " MB";
+          }
+        });
+      } catch (e) {
+        // Listener progress opsional — jangan batalkan update hanya karena ini.
+        klog("update progress listen gagal: " + String(e).slice(0, 120));
+        unlistenProgress = null;
+      }
     }
     btn.textContent = "Download 0%";
     const path = await invoke("update_download", {
@@ -665,11 +676,16 @@ async function installUpdate() {
     btn.textContent = "Install…";
     await invoke("update_install", { path });
     setUpdateInfo("Installer terbuka — tap Update/Install untuk menyelesaikan update.");
+    klog("installUpdate installer terbuka");
     btn.textContent = "Update";
     btn.disabled = false;
   } catch (e) {
     releaseProgress();
-    setUpdateInfo("update gagal: " + String(e).slice(0, 200));
+    const msg = String(e).slice(0, 200);
+    setUpdateInfo("update gagal: " + msg);
+    // Tampilkan juga di bar update supaya user langsung lihat penyebabnya.
+    $("#updateText").textContent = "Update gagal: " + msg;
+    klog("installUpdate gagal: " + msg);
     btn.textContent = "Coba lagi";
     btn.disabled = false;
   }

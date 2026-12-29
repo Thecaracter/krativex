@@ -173,9 +173,9 @@ pub async fn update_download(
     url: String,
     sha_url: String,
 ) -> Result<String, String> {
+    eprintln!("[krativex-update] mulai download APK update");
     let apk_url = validate_release_url(&url)?;
     let sha_target = validate_release_url(&sha_url)?;
-    eprintln!("[krativex-update] mulai download APK update");
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(600))
