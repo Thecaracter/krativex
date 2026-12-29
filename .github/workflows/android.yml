@@ -91,8 +91,8 @@ jobs:
           api-level: 30
           arch: x86_64
           profile: pixel_5
-          ram: 2048
-          kvm: true
+          ram-size: 2048M
+          disable-linux-hw-accel: false
           script: |
             adb install -r apk/app-x86_64-release.apk
             adb shell am start -n com.krativex.app/.MainActivity
