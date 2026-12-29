@@ -134,8 +134,10 @@ jobs:
       - name: Install app + smoke test
         run: |
           ADB="$ANDROID_HOME/platform-tools/adb"
-          ls apk/
-          "$ADB" install -r apk/app-x86_64-release.apk
+          find apk -name "*.apk"
+          APK_PATH=$(find apk -name "*x86_64*.apk" | head -1)
+          echo "PAKAI: $APK_PATH"
+          "$ADB" install -r "$APK_PATH"
           "$ADB" shell am start -n com.krativex.app/.MainActivity
           sleep 12
           mkdir -p shots
