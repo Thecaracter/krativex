@@ -1,6 +1,6 @@
 [package]
 name = "krativex"
-version = "0.3.2"
+version = "0.3.3"
 description = "Krativex - local AI coding agent for Android"
 authors = ["Krativex"]
 edition = "2021"
