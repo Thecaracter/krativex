@@ -59,6 +59,13 @@ jobs:
           NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
           ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
 
+      - name: Build APK (x86_64 - untuk emulator test)
+        run: tauri android build --apk --target x86_64
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
@@ -66,6 +73,43 @@ jobs:
           path: |
             src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+
+  emulator-test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download x86_64 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: krativex-apk
+          path: apk
+
+      - name: Run in Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          profile: pixel_5
+          ram: 2048
+          script: |
+            adb install -r apk/app-x86_64-release.apk
+            adb shell am start -n com.krativex.app/.MainActivity
+            sleep 10
+            mkdir -p shots
+            adb exec-out screencap -p > shots/01-home.png
+            if adb shell pidof com.krativex.app > /dev/null; then echo "APP_ALIVE"; else echo "APP_DEAD"; exit 1; fi
+            adb shell input tap 1010 130
+            sleep 3
+            adb exec-out screencap -p > shots/02-after-tap.png
+            adb logcat -d > shots/logcat.txt || true
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: krativex-screenshots
+          path: shots
+          if-no-files-found: warn
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
