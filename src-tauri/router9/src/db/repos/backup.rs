@@ -594,8 +594,8 @@ mod tests {
         let payload = json!({
             "settings": { "port": 20128, "comboStrategy": "fallback" },
             "providerConnections": [
-                { "id": "c1", "provider": "openai", "authType": "apikey", "name": "tok", "isActive": true, "priority": 1, "apiKey": "sk-1", "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
-                { "id": "c2", "provider": "openai-compatible-chat-uuid", "authType": "apikey", "isActive": true, "providerSpecificData": { "prefix": "myprov", "baseUrl": "http://x/v1", "connectionProxyEnabled": true }, "apiKey": "k2" },
+                { "id": "c1", "provider": "openai", "authType": "apikey", "name": "tok", "isActive": true, "priority": 1, "apiKey": "sk-1", "models": ["gpt-4o"], "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z" },
+                { "id": "c2", "provider": "openai-compatible-chat-uuid", "authType": "apikey", "isActive": true, "models": ["m"], "providerSpecificData": { "prefix": "myprov", "baseUrl": "http://x/v1", "connectionProxyEnabled": true }, "apiKey": "k2" },
                 { "id": "c3", "provider": "anthropic", "authType": "apikey", "isActive": false, "apiKey": "k3" }
             ],
             "providerNodes": [{ "id": "n1", "type": "openai-compatible", "name": "Node", "baseUrl": "http://n" }],
