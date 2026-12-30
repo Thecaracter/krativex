@@ -88,6 +88,16 @@ jobs:
             echo "POST /v1/chat/completions model=$model -> HTTP $(cat "$ROOT/$name.status")"
           }
 
+          # admin API call: method path body name -> status in $ROOT/<name>.status
+          api() {
+            local method="$1" path="$2" body="$3" name="$4"
+            curl -sS -o "$ROOT/$name.json" -w "%{http_code}" -X "$method" \
+              -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+              ${body:+-d "$body"} \
+              "http://127.0.0.1:20128$path" > "$ROOT/$name.status"
+            echo "$method $path -> HTTP $(cat "$ROOT/$name.status")"
+          }
+
           echo "=== 1) BUAT COMBO 'capek' TANPA PROVIDER (repro 502 user) ==="
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             -d '{"name":"capek","models":["openai/mock-model"]}' \
@@ -107,11 +117,12 @@ jobs:
           chat_req "tidakada/mock-model" "chat-negative-502"
 
           echo "=== 3b) MODEL PICKER: endpoint provider models + routing ID persis ==="
-          api GET /api/providers/ci-mock-openai/models provider-models-empty.json
+          curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
+          api GET /api/providers/ci-mock-openai/models '' provider-models-empty.json
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             -d '{"id":"mock-model","name":"Mock Model"}' \
             http://127.0.0.1:20128/api/providers/ci-mock-openai/models -o "$ROOT/add-provider-model.json"
-          api GET /api/providers/ci-mock-openai/models provider-models-active.json
+          api GET /api/providers/ci-mock-openai/models '' provider-models-active.json
           chat_req "openai/mock-model" "chat-picker-id-ok"
           chat_req "openai/gpt-4o-unlisted" "chat-unlisted-id-negative"
           echo "=== 3c) PROVIDER NONAKTIF: model tidak muncul di picker ==="
@@ -119,15 +130,50 @@ jobs:
             -d '{"id":"ci-mock-off","provider":"tidakada","authType":"apikey","name":"CI Inactive","apiKey":"sk-ci-mock","baseUrl":"http://127.0.0.1:20999/v1","isActive":false,"priority":2}' \
             http://127.0.0.1:20128/api/providers -o "$ROOT/provider-inactive.json"
           api POST /api/providers/ci-mock-off/models '{"id":"inactive-model","name":"Inactive Model"}' add-inactive-model.json
-          api GET /api/providers/ci-mock-off/models provider-models-inactive.json
+          api GET /api/providers/ci-mock-off/models '' provider-models-inactive.json
 
           echo "=== 4) CEK ENDPOINT 9ROUTER LAIN ==="
-          curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
-          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/combos -o "$ROOT/combos.json"
-          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/keys -o "$ROOT/keys.json"
-          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/settings -o "$ROOT/settings.json"
-          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/usage/stats -o "$ROOT/usage-stats.json"
-          curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/providers -o "$ROOT/providers.json"
+          api GET /api/combos '' combos.json
+          api GET /api/keys '' keys.json
+          api GET /api/settings '' settings.json
+          api GET /api/usage/stats '' usage-stats.json
+          api GET /api/providers '' providers.json
+
+          echo "=== 3d) IMPORT BACKUP JSON 9ROUTER (format /api/settings/database) ==="
+          python3 - "$ROOT" <<'PY'
+          import json, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          ts = "2026-01-01T00:00:00Z"
+          backup = {
+              "settings": {"port": 20128, "comboStrategy": "fallback"},
+              "providerConnections": [
+                  {"id": "bk-openai", "provider": "openai", "authType": "apikey", "name": "Backup OpenAI", "isActive": True, "priority": 1, "apiKey": "sk-bk-mock", "baseUrl": "http://127.0.0.1:20999/v1", "createdAt": ts, "updatedAt": ts},
+                  {"id": "bk-compat", "provider": "openai-compatible-chat-uuid1", "authType": "apikey", "name": "Backup Compat", "isActive": True, "priority": 2, "apiKey": "sk-bk-compat", "providerSpecificData": {"prefix": "bkprov", "baseUrl": "http://127.0.0.1:20999/v1"}, "createdAt": ts, "updatedAt": ts},
+              ],
+              "providerNodes": [],
+              "proxyPools": [],
+              "apiKeys": [{"id": "bk-key", "key": "sk-bk-client", "name": "Backup Key", "isActive": True, "access": {"restricted": False}}],
+              "combos": [{"id": "bk-combo", "name": "backupcombo", "kind": "fallback", "models": ["openai/mock-model", "bkprov/mock-model"], "createdAt": ts, "updatedAt": ts}],
+              "modelAliases": {"fast": "openai/mock-model"},
+              "customModels": [],
+              "mitmAlias": {},
+              "pricing": {},
+          }
+          (root / "backup-in.json").write_text(json.dumps(backup), encoding="utf-8")
+          (root / "import-backup-body.json").write_text(json.dumps({"backupJson": json.dumps(backup)}), encoding="utf-8")
+          PY
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            --data-binary @"$ROOT/import-backup-body.json" \
+            http://127.0.0.1:20128/api/krativex/import-backup-json -o "$ROOT/import-backup.json"
+          cat "$ROOT/import-backup.json"; echo
+          chat_req "backupcombo" "chat-after-import-combo"
+          chat_req "bkprov/mock-model" "chat-after-import-adapted"
+          chat_req "openai/mock-model" "chat-after-import-openai"
+          api GET /api/providers '' providers-after-import.json
+          api GET /api/combos '' combos-after-import.json
+          api GET /api/keys '' keys-after-import.json
+          api GET /api/settings '' settings-after-import.json
 
           python3 - "$ROOT" <<'PY'
           import json
@@ -182,25 +228,12 @@ jobs:
           inactive_models = js("provider-models-inactive")
           assert all(m.get("id") != "inactive-model" for m in inactive_models.get("models", [])), inactive_models
           all_hits = [json.loads(line) for line in (root / "mock-requests.jsonl").read_text().splitlines() if line.strip()]
-          assert [h["model"] for h in all_hits] == ["mock-model"] * 3, all_hits
-          assert all(h["path"] == "/v1/chat/completions" for h in all_hits), all_hits
-          assert all(h["authorization"] == "Bearer sk-ci-mock" for h in all_hits), all_hits
-          print("PICKER_MODEL_ROUTING_OK:", [(h["model"], h["path"]) for h in all_hits])
+          before_import_hits = [h for h in all_hits if h["authorization"] == "Bearer sk-ci-mock"]
+          assert [h["model"] for h in before_import_hits] == ["mock-model"] * 3, before_import_hits
+          assert all(h["path"] == "/v1/chat/completions" for h in before_import_hits), before_import_hits
+          print("PICKER_MODEL_ROUTING_OK:", [(h["model"], h["path"]) for h in before_import_hits])
 
-          # 4) mock benar-benar menerima model + Authorization yang tepat
-          log_lines = all_hits
-          assert len(log_lines) == 3, log_lines
-          for hit in log_lines:
-              assert hit["path"] == "/v1/chat/completions", hit
-              assert hit["model"] == "mock-model", hit
-              assert hit["authorization"] == "Bearer sk-ci-mock", hit
-          print("MOCK_UPSTREAM_REQUESTS_OK:", len(log_lines))
-
-          # 5) endpoint 9router asli lain
-          models = js("v1-models")
-          assert models.get("object") == "list" and isinstance(models.get("data"), list), models
-          ids = {m.get("id") for m in models["data"]}
-          assert "capek" in ids and "openai/gpt-4o" in ids, sorted(x for x in ids if x)[:20]
+          # 4) endpoint 9router asli lain (sebelum import backup JSON mengganti DB)
           combos = js("combos")
           assert any(c.get("name") == "capek" for c in combos.get("combos", [])), combos
           keys = js("keys")
@@ -211,6 +244,37 @@ jobs:
           assert isinstance(usage, dict), usage
           providers = js("providers")
           assert any(c.get("provider") == "openai" for c in providers.get("connections", [])), providers
+
+          # 4b) import backup JSON 9Router: provider/combo/key/settings diganti, lalu dipakai chat
+          rep = js("import-backup")
+          assert rep.get("providers") == 2 and rep.get("providers_adapted") == 1, rep
+          assert rep.get("combos") == ["backupcombo"], rep
+          after_providers = js("providers-after-import")
+          conns = after_providers.get("connections", [])
+          assert {c.get("id") for c in conns} == {"bk-openai", "bk-compat"}, after_providers
+          assert any(c.get("provider") == "bkprov" for c in conns), after_providers
+          assert any(c.get("id") == "bk-compat" and c.get("provider") == "bkprov" for c in conns), after_providers
+          after_combos = js("combos-after-import")
+          assert [c.get("name") for c in after_combos.get("combos", [])] == ["backupcombo"], after_combos
+          after_keys = js("keys-after-import")
+          assert any(k.get("key") == "sk-bk-client" for k in after_keys.get("keys", [])), after_keys
+          after_settings = js("settings-after-import")
+          assert after_settings.get("requireApiKey") is False and after_settings.get("comboStrategy") == "fallback", after_settings
+          assert status("chat-after-import-combo") == 200, body("chat-after-import-combo")
+          assert js("chat-after-import-combo")["choices"][0]["message"]["content"] == "mock-ok: mock-model", js("chat-after-import-combo")
+          assert status("chat-after-import-openai") == 200, body("chat-after-import-openai")
+          assert status("chat-after-import-adapted") == 200, body("chat-after-import-adapted")
+          assert js("chat-after-import-adapted")["choices"][0]["message"]["content"] == "mock-ok: mock-model", js("chat-after-import-adapted")
+          import_hits = [h for h in all_hits if h["authorization"] == "Bearer sk-bk-mock"]
+          assert [h["model"] for h in import_hits] == ["mock-model"] * 3, all_hits
+          adapted_hits = [h for h in all_hits if h["authorization"] == "Bearer sk-bk-compat"]
+          assert [h["model"] for h in adapted_hits] == ["mock-model"], all_hits
+
+          # 5) /v1/models setelah import backup
+          models = js("v1-models")
+          assert models.get("object") == "list" and isinstance(models.get("data"), list), models
+          ids = {m.get("id") for m in models["data"]}
+          assert "capek" in ids and "openai/gpt-4o" in ids, sorted(x for x in ids if x)[:20]
           print("GATEWAY_ROUTING_TEST_OK")
           PY
 

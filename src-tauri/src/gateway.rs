@@ -489,3 +489,45 @@ pub async fn import_router_db(
 
     Ok(report)
 }
+
+/// Import backup JSON dari dashboard 9Router (`9router-backup-*.json`,
+/// hasil `GET /api/settings/database`). Diproses oleh router9::db::repos::backup
+/// dengan semantik sama seperti `importDb()` upstream, lalu restart gateway.
+#[tauri::command]
+pub async fn import_router_backup_json(
+    app: tauri::AppHandle,
+    backup_json: String,
+) -> Result<router9::db::repos::backup::JsonImportReport, String> {
+    let payload: serde_json::Value = serde_json::from_str(&backup_json)
+        .map_err(|e| format!("File bukan JSON yang valid: {}", e))?;
+
+    let target = db_path(&app)?;
+    // Salinan DB aktif dulu: kalau apa pun gagal, restore file ini.
+    let backup_path = target.with_extension("sqlite.before-json-import");
+    let _ = std::fs::copy(&target, &backup_path);
+
+    let report = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let mut conn = rusqlite::Connection::open(&target).map_err(|e| e.to_string())?;
+        router9::db::migrate(&conn).map_err(|e| e.to_string())?;
+        let rep = router9::db::repos::backup::import_backup(&conn, &payload)?;
+        // Tetap jaga gateway lokal bebas login (sama seperti import sqlite).
+        ensure_local_settings(&conn)?;
+        drop(conn);
+        Ok(rep)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    match report {
+        Ok(rep) => {
+            restart(&app).await?;
+            Ok(rep)
+        }
+        Err(e) => {
+            if backup_path.exists() {
+                let _ = std::fs::rename(&backup_path, &target);
+            }
+            Err(e)
+        }
+    }
+}

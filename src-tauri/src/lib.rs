@@ -150,6 +150,7 @@ pub fn run() {
             gateway::gateway_combos,
             gateway::gateway_models,
             gateway::import_router_db,
+            gateway::import_router_backup_json,
             updater::update_check,
             updater::update_download,
             updater::update_install

@@ -396,6 +396,9 @@
         <label class="mini-btn import-btn">Import data.sqlite
           <input type="file" id="importFile" accept=".sqlite,.db,.sqlite3" style="display:none">
         </label>
+        <label class="mini-btn import-json-btn">Import backup JSON
+          <input type="file" id="importBackupJson" accept="application/json,.json" style="display:none">
+        </label>
       </div>
     </div>
 
@@ -1006,6 +1009,38 @@ $("#importFile").addEventListener("change", async (e) => {
   } catch (err) {
     btn.firstChild.textContent = "Import data.sqlite ";
     addMsg("bot", "❌ Import gagal: " + String(err).slice(0, 200));
+  }
+  e.target.value = "";
+});
+
+// ── Import backup JSON 9Router (Download Backup di dashboard 9Router) ─────
+$("#importBackupJson").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const btn = document.querySelector(".import-json-btn");
+  btn.firstChild.textContent = "Membaca… ";
+  try {
+    if (file.size > 64 * 1024 * 1024) throw new Error("File backup terlalu besar (>64 MB)");
+    const text = await file.text();
+    const { invoke } = window.__TAURI__.core;
+    const rep = await invoke("import_router_backup_json", { backupJson: text });
+    gatewayUp = true;
+    combos = rep.combos;
+    btn.firstChild.textContent = "Import backup JSON ";
+    addMsg("bot", "✅ Import backup JSON sukses!\n" +
+      "• Provider: " + rep.providers + " (diadaptasi: " + rep.providers_adapted + ")\n" +
+      "• Combo: " + (rep.combos.join(", ") || "-") +
+      (rep.models && rep.models.length ? "\n• Model dari provider aktif: " + rep.models.length : ""));
+    if (rep.combos.length && (!comboName || !rep.combos.includes(comboName))) {
+      comboName = rep.combos.includes("capek") ? "capek" : rep.combos[0];
+      localStorage.setItem("krativex_combo", comboName);
+    }
+    updateHeader();
+    updateGwInfo();
+    refreshGateway(2).then(updateGwInfo);
+  } catch (err) {
+    btn.firstChild.textContent = "Import backup JSON ";
+    addMsg("bot", "❌ Import backup JSON gagal: " + String(err).slice(0, 200));
   }
   e.target.value = "";
 });
