@@ -504,6 +504,7 @@ let comboName = localStorage.getItem("krativex_combo") || "";
 let modelName = localStorage.getItem("krativex_model") || "";
 let combos = [];
 let models = [];
+let modelsError = "";
 let pickerTab = gatewayMode;
 
 function welcomeHtml() {
@@ -544,21 +545,22 @@ function updateHeader() {
     : "Aktif: " + targetLabel();
 }
 
-// Daftar model langsung (katalog router9 + registry provider yang terhubung).
-// Butuh mesin router9 lokal aktif; kalau gagal, daftar dikosongkan (bukan error fatal).
+// Daftar model langsung dari router9. Kegagalan dipertahankan agar picker bisa menampilkan error yang bisa dipulihkan.
 async function loadModels() {
-  if (!gatewayUp || !window.__TAURI__) { models = []; return models; }
-  try {
-    const list = await window.__TAURI__.core.invoke("gateway_models");
-    models = Array.isArray(list) ? list : [];
-  } catch (e) { models = []; }
+  if (!gatewayUp || !window.__TAURI__) {
+    models = [];
+    throw new Error("Gateway lokal belum siap. Coba lagi setelah status gateway aktif.");
+  }
+  const list = await window.__TAURI__.core.invoke("gateway_models");
+  if (!Array.isArray(list)) throw new Error("Respons daftar model dari gateway tidak valid.");
+  models = list;
   return models;
 }
 
 // Cek mesin router9 lokal (jalan di dalam app).
 // Gateway di-start async saat app dibuka, jadi bisa kalah cepat dengan UI —
 // refreshGateway menunggu sampai beberapa kali supaya tidak salah baca "belum jalan".
-async function refreshGateway(retries) {
+async function refreshGateway(retries, refreshModels = true) {
   const n = retries || 1;
   if (!window.__TAURI__) { gatewayUp = false; updateHeader(); return false; }
   const { invoke } = window.__TAURI__.core;
@@ -579,7 +581,22 @@ async function refreshGateway(retries) {
       comboName = combos.includes("capek") ? "capek" : combos[0];
       localStorage.setItem("krativex_combo", comboName);
     }
-    await loadModels();
+    if (refreshModels) {
+      try {
+        await loadModels();
+        modelsError = "";
+        if (modelName && !models.some((model) => model.id === modelName)) {
+          modelName = "";
+          localStorage.removeItem("krativex_model");
+        }
+      } catch (e) {
+        modelsError = e && e.message ? e.message : String(e);
+        models = [];
+      }
+    }
+  } else {
+    models = [];
+    modelsError = "Gateway lokal belum siap.";
   }
   updateHeader();
   return gatewayUp;
@@ -836,15 +853,19 @@ function renderPickerList() {
 
   // Tab Model: daftar model langsung dari gateway_models.
   if (!models.length) {
-    list.innerHTML = `<div class="empty-box">Belum ada daftar model.
-      Pastikan mesin 9Router lokal aktif, lalu muat ulang.
-      <button class="mini-btn accent" id="pickerReloadModels">Muat ulang model</button></div>`;
-    const b = $("#pickerReloadModels");
-    if (b) b.onclick = async () => {
-      b.textContent = "Memuat…";
-      await refreshGateway(2);
+    const message = modelsError || "9Router belum mengembalikan model. Periksa koneksi/provider di dashboard.";
+    list.innerHTML = `<div class="empty-box">${esc(message)}
+      <button class="mini-btn accent" id="pickerReloadModels">Coba lagi</button>
+      <button class="mini-btn" id="pickerOpenDashboard">Buka 9Router</button></div>`;
+    const retry = $("#pickerReloadModels");
+    if (retry) retry.onclick = async () => {
+      retry.disabled = true;
+      retry.textContent = "Memuat…";
+      await refreshGateway(2, true);
       renderPicker();
     };
+    const dashboard = $("#pickerOpenDashboard");
+    if (dashboard) dashboard.onclick = openDashboard;
     return;
   }
   const filtered = models.filter((m) => {
@@ -864,8 +885,7 @@ function renderPickerList() {
       lastProvider = prov;
       const head = document.createElement("div");
       head.className = "picker-group";
-      head.innerHTML = `<b>${esc(prov)}</b><span class="${m.connected ? "conn" : "unconn"}">` +
-        (m.connected ? "terhubung" : "belum terhubung") + `</span>`;
+      head.innerHTML = `<b>${esc(prov)}</b>`;
       list.appendChild(head);
     }
     const btn = document.createElement("button");
@@ -892,8 +912,8 @@ $("#tabCombo").onclick = () => { pickerTab = "combo"; renderPicker(); };
 $("#tabModel").onclick = async () => {
   pickerTab = "model";
   renderPicker();
-  if (!models.length) {
-    await refreshGateway(gatewayUp ? 1 : 2);
+  if (!models.length && !modelsError) {
+    await refreshGateway(gatewayUp ? 1 : 2, true);
     renderPicker();
   }
 };

@@ -106,6 +106,21 @@ jobs:
           chat_req "openai/mock-model" "chat-direct-ok"
           chat_req "tidakada/mock-model" "chat-negative-502"
 
+          echo "=== 3b) MODEL PICKER: endpoint provider models + routing ID persis ==="
+          api GET /api/providers/ci-mock-openai/models provider-models-empty.json
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"mock-model","name":"Mock Model"}' \
+            http://127.0.0.1:20128/api/providers/ci-mock-openai/models -o "$ROOT/add-provider-model.json"
+          api GET /api/providers/ci-mock-openai/models provider-models-active.json
+          chat_req "openai/mock-model" "chat-picker-id-ok"
+          chat_req "openai/gpt-4o-unlisted" "chat-unlisted-id-negative"
+          echo "=== 3c) PROVIDER NONAKTIF: model tidak muncul di picker ==="
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"ci-mock-off","provider":"tidakada","authType":"apikey","name":"CI Inactive","apiKey":"sk-ci-mock","baseUrl":"http://127.0.0.1:20999/v1","isActive":false,"priority":2}' \
+            http://127.0.0.1:20128/api/providers -o "$ROOT/provider-inactive.json"
+          api POST /api/providers/ci-mock-off/models '{"id":"inactive-model","name":"Inactive Model"}' add-inactive-model.json
+          api GET /api/providers/ci-mock-off/models provider-models-inactive.json
+
           echo "=== 4) CEK ENDPOINT 9ROUTER LAIN ==="
           curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
           curl -fsS -b "$ROOT/cookies.txt" http://127.0.0.1:20128/api/combos -o "$ROOT/combos.json"
@@ -154,10 +169,28 @@ jobs:
           assert status("chat-negative-502") == 502, body("chat-negative-502")
           assert "no upstream accounts available" in body("chat-negative-502").lower(), body("chat-negative-502")
 
+          # picker: provider models endpoint hanya mengembalikan model tersimpan
+          assert status("provider-models-empty") == 200 and js("provider-models-empty") == {"models": []}, js("provider-models-empty")
+          assert status("add-provider-model") == 200 and js("add-provider-model").get("success") is True, js("add-provider-model")
+          active_models = js("provider-models-active")
+          assert active_models.get("models") == [{"id": "mock-model", "name": "Mock Model"}], active_models
+          assert status("chat-picker-id-ok") == 200, body("chat-picker-id-ok")
+          assert js("chat-picker-id-ok")["choices"][0]["message"]["content"] == "mock-ok: mock-model", js("chat-picker-id-ok")
+          assert status("chat-unlisted-id-negative") == 502, body("chat-unlisted-id-negative")
+          assert "no upstream accounts available" in body("chat-unlisted-id-negative").lower(), body("chat-unlisted-id-negative")
+          assert js("provider-inactive").get("success") is True, js("provider-inactive")
+          inactive_models = js("provider-models-inactive")
+          assert all(m.get("id") != "inactive-model" for m in inactive_models.get("models", [])), inactive_models
+          all_hits = [json.loads(line) for line in (root / "mock-requests.jsonl").read_text().splitlines() if line.strip()]
+          assert [h["model"] for h in all_hits] == ["mock-model"] * 3, all_hits
+          assert all(h["path"] == "/v1/chat/completions" for h in all_hits), all_hits
+          assert all(h["authorization"] == "Bearer sk-ci-mock" for h in all_hits), all_hits
+          print("PICKER_MODEL_ROUTING_OK:", [(h["model"], h["path"]) for h in all_hits])
+
           # 4) mock benar-benar menerima model + Authorization yang tepat
-          log_lines = [json.loads(line) for line in (root / "mock-requests.jsonl").read_text().splitlines() if line.strip()]
-          assert len(log_lines) >= 2, log_lines
-          for hit in log_lines[-2:]:
+          log_lines = all_hits
+          assert len(log_lines) == 3, log_lines
+          for hit in log_lines:
               assert hit["path"] == "/v1/chat/completions", hit
               assert hit["model"] == "mock-model", hit
               assert hit["authorization"] == "Bearer sk-ci-mock", hit

@@ -17,6 +17,7 @@ export KROUTER_OPENCODE_CONSOLE_SERVER="http://127.0.0.1:20998"
 export KROUTER_NOUS_PORTAL_BASE_URL="http://127.0.0.1:20998"
 export KROUTER_OPENCODE_GO_BASE_URL="http://127.0.0.1:20999/v1"
 export KROUTER_OPENCODE_ZEN_BASE_URL="http://127.0.0.1:20999/v1"
+export KROUTER_NOUS_BASE_URL="http://127.0.0.1:20999/v1"
 
 python3 scripts/mock-openai-upstream.py --port 20999 --log "$ROOT/mock-chat-requests.jsonl" > "$ROOT/mock-chat.log" 2>&1 &
 MOCK_CHAT_PID=$!
