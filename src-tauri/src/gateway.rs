@@ -334,7 +334,8 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         let models = body
             .get("models")
             .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| format!("Respons model provider {provider} tidak memiliki models array"))?;
+            .or_else(|| body.as_array())
+            .ok_or_else(|| format!("Respons model provider {provider} tidak memiliki models array atau list"))?;
         for model in models {
             let Some(id) = model.as_str().or_else(|| model.get("id").and_then(serde_json::Value::as_str)) else {
                 continue;
