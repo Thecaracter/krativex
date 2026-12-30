@@ -250,7 +250,7 @@ jobs:
           assert js("provider-inactive").get("success") is True, js("provider-inactive")
           inactive_models = js("provider-models-inactive")
           assert all(m.get("id") != "inactive-model" for m in inactive_models.get("models", [])), inactive_models
-          mock_requests_path = root / "mock-requests.jsonl"
+          mock_requests_path = root / "mock-chat-requests.jsonl"
           all_hits = [json.loads(line) for line in mock_requests_path.read_text(encoding="utf-8").splitlines() if line.strip()] if mock_requests_path.exists() else []
           before_import_hits = [h for h in all_hits if h["authorization"] == "Bearer sk-ci-mock"]
           assert [h["model"] for h in before_import_hits] == ["mock-model"] * 3, before_import_hits
