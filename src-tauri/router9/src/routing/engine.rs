@@ -24,15 +24,33 @@ fn default_provider_base_url(provider: &str) -> String {
             return value;
         }
     }
+    built_in_provider_base_url(provider)
+}
+
+fn built_in_provider_base_url(provider: &str) -> String {
     match provider {
         "anthropic" => "https://api.anthropic.com".to_string(),
         "gemini" => "https://generativelanguage.googleapis.com/v1beta/".to_string(),
+        "openrouter" => "https://openrouter.ai/api/v1".to_string(),
         // Upstream transport: opencode-go now serves OpenAI-compatible chat on
         // /inference/go/openai/v1; opencode-zen on /zen/v1 (both Bearer auth).
         "opencode-go" => "https://opencode.ai/inference/go/openai/v1".to_string(),
         "opencode-zen" => "https://opencode.ai/zen/v1".to_string(),
         "nous" => "https://inference-api.nousresearch.com/v1".to_string(),
         _ => "https://api.openai.com/v1".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::built_in_provider_base_url;
+
+    #[test]
+    fn openrouter_without_saved_base_url_uses_openrouter_endpoint() {
+        assert_eq!(
+            built_in_provider_base_url("openrouter"),
+            "https://openrouter.ai/api/v1"
+        );
     }
 }
 

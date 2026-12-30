@@ -46,6 +46,7 @@ jobs:
           ROOT="$GITHUB_WORKSPACE/routing-evidence"
           mkdir -p "$ROOT/data"
           export DATA_DIR="$ROOT/data"
+          export KROUTER_OPENROUTER_BASE_URL="http://127.0.0.1:20999/v1"
 
           python3 scripts/mock-openai-upstream.py --port 20999 --log "$ROOT/mock-chat-requests.jsonl" > "$ROOT/mock.log" 2>&1 &
           MOCK_PID=$!
@@ -309,6 +310,40 @@ jobs:
           assert models.get("object") == "list" and isinstance(models.get("data"), list), models
           ids = {m.get("id") for m in models["data"]}
           assert "capek" in ids and "openai/gpt-4o" in ids, sorted(x for x in ids if x)[:20]
+
+          # Backup-derived sanitized regression: no baseUrl on OpenRouter connection,
+          # and a simple "halo" chat through the freetier combo reaches the mock.
+          print("=== BACKUP FREETIER: chat halo via OpenRouter mock ===")
+          openrouter_backup = {
+              "settings": {"port": 20128, "comboStrategy": "fallback"},
+              "providerConnections": [{
+                  "id": "ci-backup-openrouter", "provider": "openrouter", "authType": "apikey",
+                  "name": "Sanitized backup OpenRouter", "isActive": True, "priority": 1,
+                  "apiKey": "sk-ci-openrouter-mock", "createdAt": "2026-01-01T00:00:00Z",
+                  "updatedAt": "2026-01-01T00:00:00Z"
+              }],
+              "providerNodes": [], "proxyPools": [], "apiKeys": [],
+              "combos": [{
+                  "id": "ci-backup-freetier", "name": "freetier", "kind": None,
+                  "models": ["openrouter/openrouter/free"],
+                  "createdAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-01-01T00:00:00Z"
+              }],
+              "modelAliases": {}, "customModels": [], "mitmAlias": {}, "pricing": {}
+          }
+          (root / "backup-freetier-sanitized.json").write_text(json.dumps(openrouter_backup), encoding="utf-8")
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            --data-binary @"$ROOT/backup-freetier-sanitized.json" \
+            http://127.0.0.1:20128/api/settings/database -o "$ROOT/import-freetier.json"
+          chat_req "freetier" "chat-backup-freetier-halo"
+          assert status("chat-backup-freetier-halo") == 200, body("chat-backup-freetier-halo")
+          halo = js("chat-backup-freetier-halo")
+          assert halo["choices"][0]["message"]["content"] == "mock-ok: openrouter/free", halo
+          final_hits = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+          freetier_hits = [h for h in final_hits if h["authorization"] == "Bearer sk-ci-openrouter-mock"]
+          assert len(freetier_hits) == 1, freetier_hits
+          assert freetier_hits[0]["model"] == "openrouter/free" and freetier_hits[0]["path"] == "/v1/chat/completions", freetier_hits
+          assert freetier_hits[0]["message_count"] == 1, freetier_hits
+          print("BACKUP_FREETIER_HALO_ROUTING_OK:", freetier_hits[0])
           print("GATEWAY_ROUTING_TEST_OK")
           PY
 
@@ -1098,6 +1133,7 @@ jobs:
           python3 - "$FROM_VER" "$LATEST_TAG" <<'PY'
           import re
           import sys
+          import xml.etree.ElementTree as ET
           from pathlib import Path
 
           from_ver, latest_tag = sys.argv[1], sys.argv[2]
@@ -1110,7 +1146,13 @@ jobs:
           m = re.search(r"krativex-update\] checksum cocok: ([0-9a-f]{64})", logcat)
           assert m, "checksum SHA-256 tidak cocok / tidak terverifikasi"
           assert "krativex-update] membuka installer Android" in logcat, "installer Android tidak dibuka"
-          assert "Update v" in bar_xml and "tersedia" in bar_xml, "banner update tidak terlihat di UI tree"
+          assert re.search(r"krativex-ui.*update available banner v\S+ current v%s" % re.escape(from_ver), logcat), (
+              "UI tidak mengaktifkan banner update setelah update tersedia"
+          )
+          bar_root = ET.fromstring(bar_xml)
+          assert any(n.get("text") == "Update" and n.get("clickable") == "true" for n in bar_root.iter("node")), (
+              "tombol Update yang dapat ditekan tidak terlihat di UI tree"
+          )
           resumed = Path("shots/updater-activities.txt").read_text(encoding="utf-8", errors="replace")
           window = Path("shots/updater-window.txt").read_text(encoding="utf-8", errors="replace")
           combined = (resumed + "\n" + window).lower()

@@ -624,6 +624,7 @@ function showUpdateBar(info) {
     "Update v" + info.latest + " tersedia (terpasang v" + info.current + ")" +
     (info.size ? " · " + (info.size / 1048576).toFixed(1) + " MB" : "");
   $("#updateBar").classList.add("show");
+  klog("update available banner v" + info.latest + " current v" + info.current);
 }
 function hideUpdateBar() { $("#updateBar").classList.remove("show"); }
 
