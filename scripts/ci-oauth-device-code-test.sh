@@ -410,6 +410,11 @@ for e in user_reqs + org_reqs:
     assert e["user_agent"].startswith("opencode/"), e
 
 # --- Nous Research device flow + agent key + refresh ---
+chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+assert len(chat_log) == 6, chat_log
+assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
+assert [h["authorization"] for h in chat_log[3:]] == ["Bearer nous-agent-secret-1", "Bearer nous-agent-secret-1-r1", "Bearer nous-agent-secret-1-r1"], chat_log
+
 dc_nous = js("dc-nous")
 assert status("dc-nous") == 200 and dc_nous["device_code"] == "nous-dev-1", dc_nous
 assert dc_nous["user_code"] == "NOUS-0001" and dc_nous["expires_in"] == 900 and dc_nous["interval"] == 1, dc_nous
