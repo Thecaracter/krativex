@@ -127,9 +127,7 @@ jobs:
           echo "=== 3b) MODEL PICKER: endpoint provider models + routing ID persis ==="
           curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
           api GET /api/providers/ci-mock-openai/models '' provider-models-empty
-          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
-            -d '{"id":"mock-model","name":"Mock Model"}' \
-            http://127.0.0.1:20128/api/providers/ci-mock-openai/models -o "$ROOT/add-provider-model.json"
+          api POST /api/providers/ci-mock-openai/models '{"id":"mock-model","name":"Mock Model"}' add-provider-model
           api GET /api/providers/ci-mock-openai/models '' provider-models-active
           chat_req "openai/mock-model" "chat-picker-id-ok"
           chat_req "openai/gpt-4o-unlisted" "chat-unlisted-id-negative"

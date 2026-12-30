@@ -373,13 +373,13 @@ assert status("chat-go-refresh-rejected") == 502, rejected
 assert "oauth token refresh was rejected" in rejected.lower(), rejected
 
 chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-assert len(chat_log) == 6, chat_log
+# Dua chat sengaja ditolak saat refresh OAuth gagal; hanya chat yang sampai ke
+# upstream mock yang boleh muncul di JSONL (2 OpenCode Go + 1 Zen + 2 Nous).
+assert len(chat_log) == 5, chat_log
 assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
-assert chat_log[3]["authorization"] == "Bearer nous-agent-secret-1", chat_log
-assert chat_log[4]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
-assert chat_log[5]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
+assert [h["authorization"] for h in chat_log[3:]] == ["Bearer nous-agent-secret-1", "Bearer nous-agent-secret-1-r1"], chat_log
 assert [h["model"] for h in chat_log[:3]] == ["deepseek-flash", "deepseek-flash", "claude-sonnet-5"], chat_log
-assert [h["model"] for h in chat_log[-3:]] == ["poolside/laguna-xs-2.1:free"] * 3, chat_log
+assert [h["model"] for h in chat_log[-2:]] == ["poolside/laguna-xs-2.1:free"] * 2, chat_log
 # assert all(h["path"] == "/v1/chat/completions" for h in chat_log), chat_log
 
 # --- log mock OpenCode Console: request asli yang dikirim gateway ---
@@ -412,9 +412,9 @@ for e in user_reqs + org_reqs:
 
 # --- Nous Research device flow + agent key + refresh ---
 chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-assert len(chat_log) == 6, chat_log
+assert len(chat_log) == 5, chat_log
 assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
-assert [h["authorization"] for h in chat_log[3:]] == ["Bearer nous-agent-secret-1", "Bearer nous-agent-secret-1-r1", "Bearer nous-agent-secret-1-r1"], chat_log
+assert [h["authorization"] for h in chat_log[3:]] == ["Bearer nous-agent-secret-1", "Bearer nous-agent-secret-1-r1"], chat_log
 
 dc_nous = js("dc-nous")
 assert status("dc-nous") == 200 and dc_nous["device_code"] == "nous-dev-1", dc_nous
@@ -444,13 +444,11 @@ for name in ("chat-nous-1", "chat-nous-2"):
 assert status("chat-nous-refresh-rejected") == 502 and "refresh was rejected" in text("chat-nous-refresh-rejected").lower(), text("chat-nous-refresh-rejected")
 
 chat_log = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
-assert len(chat_log) == 6, chat_log
+assert len(chat_log) == 5, chat_log
 assert [h["authorization"] for h in chat_log[:3]] == ["Bearer atoken-1", "Bearer atoken-1-r1", "Bearer atoken-5"], chat_log
-assert chat_log[3]["authorization"] == "Bearer nous-agent-secret-1", chat_log
-assert chat_log[4]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
-assert chat_log[5]["authorization"] == "Bearer nous-agent-secret-1-r1", chat_log
-assert chat_log[5]["path"] == "/v1/chat/completions", chat_log
-assert [h["model"] for h in chat_log][-3:] == ["poolside/laguna-xs-2.1:free"] * 3, chat_log
+assert [h["authorization"] for h in chat_log[3:]] == ["Bearer nous-agent-secret-1", "Bearer nous-agent-secret-1-r1"], chat_log
+assert chat_log[4]["path"] == "/v1/chat/completions", chat_log
+assert [h["model"] for h in chat_log][-2:] == ["poolside/laguna-xs-2.1:free"] * 2, chat_log
 
 oc_log = [json.loads(line) for line in (root / "mock-opencode-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
 nous_device_req = [e for e in oc_log if e["path"] == "/api/oauth/device/code"]
