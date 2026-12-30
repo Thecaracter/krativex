@@ -367,6 +367,12 @@ async fn refresh_oauth_token(pool: &crate::db::DbPool, connection: &ProviderConn
     refreshed.updated_at = now.to_rfc3339();
     let conn = pool.get().map_err(|_| "Could not save refreshed OAuth credentials.")?;
     ConnectionsRepo::upsert(&conn, &refreshed).map_err(|_| "Could not save refreshed OAuth credentials.")?;
+    if is_nous {
+        // Nous chat uses the minted agent key as its bearer credential. Keep
+        // returning that key after refresh, not the OAuth access token used to
+        // mint it; the latter is only for the agent-key endpoint.
+        return Ok(refreshed.data.get("apiKey").and_then(Value::as_str).unwrap_or(token).to_owned());
+    }
     Ok(token.to_owned())
 }
 
