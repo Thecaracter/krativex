@@ -652,11 +652,13 @@ mod tests {
         for k in ["settings", "providerConnections", "providerNodes", "proxyPools", "apiKeys", "combos", "modelAliases", "customModels", "mitmAlias", "pricing"] {
             assert!(exported.get(k).is_some(), "missing {}", k);
         }
-        // Data sesensitif tetap di ekspor (itu inti backup); cek juga versi tanpa rahasia? Tidak — import round-trip.
+        assert_eq!(rep.models, vec!["myprov/m".to_string(), "openai/gpt-4o".to_string()]);
+
         let conn2 = mem();
         let rep2 = import_backup(&conn2, &exported).unwrap();
         assert_eq!(rep2.providers, 3);
         assert_eq!(rep2.combos, vec!["capek"]);
+        assert_eq!(rep2.models, vec!["myprov/m".to_string(), "openai/gpt-4o".to_string()]);
         let exported2 = export_backup(&conn2).unwrap();
         assert_eq!(exported, exported2);
     }
