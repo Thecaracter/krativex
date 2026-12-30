@@ -47,7 +47,7 @@ jobs:
           mkdir -p "$ROOT/data"
           export DATA_DIR="$ROOT/data"
 
-          python3 scripts/mock-openai-upstream.py --port 20999 --log "$ROOT/mock-requests.jsonl" > "$ROOT/mock.log" 2>&1 &
+          python3 scripts/mock-openai-upstream.py --port 20999 --log "$ROOT/mock-chat-requests.jsonl" > "$ROOT/mock.log" 2>&1 &
           MOCK_PID=$!
           "$BIN" start --host 127.0.0.1 --port 20128 > "$ROOT/router9.log" 2>&1 &
           GW_PID=$!
