@@ -161,11 +161,11 @@ jobs:
               "pricing": {},
           }
           (root / "backup-in.json").write_text(json.dumps(backup), encoding="utf-8")
-          (root / "import-backup-body.json").write_text(json.dumps({"backupJson": json.dumps(backup)}), encoding="utf-8")
+          (root / "import-backup-body.json").write_text(json.dumps(backup), encoding="utf-8")
           PY
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             --data-binary @"$ROOT/import-backup-body.json" \
-            http://127.0.0.1:20128/api/krativex/import-backup-json -o "$ROOT/import-backup.json"
+            http://127.0.0.1:20128/api/settings/database -o "$ROOT/import-backup.json"
           cat "$ROOT/import-backup.json"; echo
           chat_req "backupcombo" "chat-after-import-combo"
           chat_req "bkprov/mock-model" "chat-after-import-adapted"
@@ -178,10 +178,10 @@ jobs:
           # Export: GET /api/settings/database = format backup JSON 9Router (upstream).
           api GET /api/settings/database '' export-backup.json
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==sorted(['settings','providerConnections','providerNodes','proxyPools','apiKeys','combos','modelAliases','customModels','mitmAlias','pricing']), d.keys(); assert len(d['providerConnections'])==2 and [c['name'] for c in d['combos']]==['backupcombo'] and d['apiKeys'][0]['key']=='sk-bk-client'" "$ROOT/export-backup.json"
-          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); b=json.loads(d['backupJson']); b['combos'][0]['name']='reimportcombo'; b['settings']['comboStrategy']='roundrobin'; json.dump({'backupJson':json.dumps(b)}, open(sys.argv[2],'w'))" "$ROOT/import-backup-body.json" "$ROOT/import-backup-body2.json"
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['combos'][0]['name']='reimportcombo'; d['settings']['comboStrategy']='roundrobin'; json.dump(d, open(sys.argv[2],'w'))" "$ROOT/export-backup.json" "$ROOT/import-backup-body2.json"
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             --data-binary @"$ROOT/import-backup-body2.json" \
-            http://127.0.0.1:20128/api/krativex/import-backup-json -o "$ROOT/import-backup2.json"
+            http://127.0.0.1:20128/api/settings/database -o "$ROOT/import-backup2.json"
           chat_req "reimportcombo" "chat-after-reimport"
           api GET /api/combos '' combos-after-reimport.json
           api GET /api/settings '' settings-after-reimport.json
