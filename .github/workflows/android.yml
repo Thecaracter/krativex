@@ -279,8 +279,10 @@ jobs:
 
           # 4b) import backup JSON 9Router: provider/combo/key/settings diganti, lalu dipakai chat
           rep = js("import-backup")
-          assert rep.get("providers") == 2 and rep.get("providers_adapted") == 1, rep
-          assert rep.get("combos") == ["backupcombo"], rep
+          report = rep.get("report")
+          assert isinstance(report, dict), rep
+          assert report.get("providers") == 2 and report.get("providers_adapted") == 1, rep
+          assert report.get("combos") == ["backupcombo"], rep
           after_providers = js("providers-after-import")
           conns = after_providers.get("connections", [])
           assert {c.get("id") for c in conns} == {"bk-openai", "bk-compat"}, after_providers

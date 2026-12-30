@@ -464,7 +464,7 @@ assert nous_refresh_req[1]["payload"]["refresh_token"] == "nous-refresh-invalid"
 assert all(e["payload"]["client_id"] == "hermes-cli" for e in nous_refresh_req), nous_refresh_req
 assert len(nous_agent_req) == 2 and all(e["payload"] == {"min_ttl_seconds": 7200} for e in nous_agent_req), nous_agent_req
 assert [e["authorization"] for e in nous_agent_req] == ["Bearer nous-access-1", "Bearer nous-access-1-r1"], nous_agent_req
-refresh_header = nous_refresh_req[0].get("x-nous-refresh-token")
+refresh_header = nous_refresh_req[0].get("x_nous_refresh_token")
 assert refresh_header == "nous-refresh-1", nous_refresh_req[0]
 
 # --- negatif ---
