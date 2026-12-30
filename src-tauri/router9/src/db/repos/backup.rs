@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(rep.combos, vec!["capek"]);
         assert_eq!(
             rep.models,
-            vec!["myprov/m".to_string(), "openai/gpt-4o".to_string()]
+            vec!["openai/gpt-4o".to_string(), "myprov/m".to_string()]
         );
 
         let (prov, base): (String, String) = conn
@@ -652,7 +652,7 @@ mod tests {
         for k in ["settings", "providerConnections", "providerNodes", "proxyPools", "apiKeys", "combos", "modelAliases", "customModels", "mitmAlias", "pricing"] {
             assert!(exported.get(k).is_some(), "missing {}", k);
         }
-        assert_eq!(rep.models, vec!["myprov/m".to_string(), "openai/gpt-4o".to_string()]);
+        assert_eq!(rep.models, vec!["openai/gpt-4o".to_string(), "myprov/m".to_string()]);
 
         let conn2 = mem();
         let rep2 = import_backup(&conn2, &exported).unwrap();
