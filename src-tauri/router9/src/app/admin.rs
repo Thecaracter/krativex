@@ -6,6 +6,11 @@ use crate::api::handlers;
 
 pub fn routes() -> Router<AppState> {
     let routes = Router::new()
+        // Backup JSON 9Router (pengganti `app/api/settings/database/route.js` upstream).
+        .route(
+            "/settings/database",
+            get(handlers::backup::export_database).post(handlers::backup::import_database),
+        )
         // Health & Version
         .route("/health", get(handlers::admin::get_health))
         .route("/version", get(handlers::admin::get_version))
@@ -113,11 +118,6 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/proxy-pools/{id}/test",
             post(handlers::proxy_pools::test_proxy_pool),
-        )
-        // Backup JSON 9Router (pengganti `app/api/settings/database/route.js` upstream).
-        .route(
-            "/settings/database",
-            get(handlers::backup::export_database).post(handlers::backup::import_database),
         );
 
     Router::new().nest("/api", routes)
