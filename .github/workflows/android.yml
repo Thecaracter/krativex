@@ -81,6 +81,7 @@ jobs:
 
           chat_req() {
             local model="$1" name="$2"
+            name="${name%.json}"
             curl -sS -o "$ROOT/$name.json" -w "%{http_code}" \
               -H "Content-Type: application/json" \
               -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"halo\"}],\"stream\":false}" \
@@ -91,6 +92,7 @@ jobs:
           # admin API call: method path body name -> status in $ROOT/<name>.status
           api() {
             local method="$1" path="$2" body="$3" name="$4"
+            name="${name%.json}"
             curl -sS -o "$ROOT/$name.json" -w "%{http_code}" -X "$method" \
               -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
               ${body:+-d "$body"} \
@@ -739,13 +741,35 @@ jobs:
           fi
           grep "krativex-update" shots/logcat.txt | tail -5
 
+          echo "=== SEED PROVIDER + MODEL + COMBO VIA ADMIN API ==="
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"ci-anthropic-seed","provider":"anthropic","authType":"apikey","name":"Anthropic Seed","apiKey":"sk-ant-seed-key","baseUrl":"https://api.anthropic.com","isActive":true,"priority":1}' \
+            http://127.0.0.1:20128/api/providers -o shots/seed-provider.json
+          echo "Provider seeded:"
+          cat shots/seed-provider.json; echo
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"claude-3-5-haiku","name":"Claude 3.5 Haiku"}' \
+            http://127.0.0.1:20128/api/providers/ci-anthropic-seed/models -o shots/seed-model.json
+          echo "Model seeded:"
+          cat shots/seed-model.json; echo
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"name":"seed-combo","models":["anthropic/claude-3-5-haiku"]}' \
+            http://127.0.0.1:20128/api/combos -o shots/seed-combo.json
+          echo "Combo seeded:"
+          cat shots/seed-combo.json; echo
+
           echo "=== UJI PICKER COMBO vs MODEL LANGSUNG ==="
           tap_label "combo"
           sleep 2
           "$ADB" exec-out screencap -p > shots/05-picker-combo.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-combo.xml > /dev/null 2>&1 || echo "(dump picker combo gagal)"
           "$ADB" shell cat /sdcard/ui-picker-combo.xml > shots/ui-picker-combo.xml 2>/dev/null || true
-          # Pilih model langsung: tap tab Model lalu tap model claude-3-5-haiku atau set via klik
+          # Tutup sheet sebelum tap tab Model
+          tap_label "Kembali" || tap_label "✕" || true
+          sleep 1
+          tap_label "combo"
+          sleep 1
+          # Pilih model langsung: tap tab Model
           tap_label "Model"
           sleep 2
           "$ADB" exec-out screencap -p > shots/06-picker-model.png
@@ -757,6 +781,9 @@ jobs:
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
           "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
+          # Tutup picker sheet sebelum tap 9Router
+          tap_label "Kembali" || tap_label "✕" || true
+          sleep 1
 
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
           tap_label "9Router"
@@ -836,8 +863,8 @@ jobs:
           assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
               "Sheet picker Combo/Model tidak terbuka dengan dua tab"
           )
-          assert "Belum ada combo di database" in picker_combo_xml, (
-              "Tab Combo tidak menampilkan daftar combo / empty state"
+          assert "seed-combo" in picker_combo_xml, (
+              "Tab Combo tidak menampilkan combo yang di-seed"
           )
           assert "Pilih model" in picker_model_xml and "anthropic/claude-3-5-haiku" in picker_model_xml, (
               "Tab Model tidak menampilkan daftar model langsung"

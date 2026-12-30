@@ -287,7 +287,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json(401, {"error": "unauthorized"})
                 return
             idx = Handler.state.nous_access_tokens[access_token]
-            self._send_json(200, {"api_key": "nous-agent-secret-%d" % idx, "key_id": "nous-key-%d" % idx, "expires_at": "2099-01-01T00:00:00.000Z"})
+            round_no = Handler.state.nous_refresh_round.get(idx, 0)
+            self._send_json(200, {
+                "api_key": "nous-agent-secret-%d" % idx if round_no == 0 else "nous-agent-secret-%d-r%d" % (idx, round_no),
+                "key_id": "nous-key-%d" % idx,
+                "expires_at": "2099-01-01T00:00:00.000Z"
+            })
             return
         if path == "/auth/device/code":
             body = payload if isinstance(payload, dict) else {}

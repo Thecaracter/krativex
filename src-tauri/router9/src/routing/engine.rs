@@ -117,20 +117,33 @@ impl RoutingEngine {
 
             // Account fallback loop
             for account in accounts {
-                let stored_api_key = account.data.get("apiKey")
-                    .and_then(|k| k.as_str())
-                    .filter(|key| !key.is_empty())
-                    .map(str::to_owned);
-                let api_key = match stored_api_key {
-                    Some(key) => key,
-                    None => match crate::api::handlers::oauth::access_token(&self.pool, &account).await {
+                // Para provider Nous atau koneksi OAuth: selalu pakai access_token() agar refresh berjalan.
+                // Untuk provider lain: gunakan stored_api_key jika ada.
+                let api_key = if account.provider == "nous" || account.auth_type == "oauth" {
+                    match crate::api::handlers::oauth::access_token(&self.pool, &account).await {
                         Ok(token) => token,
                         Err(message) => {
                             self.account_mgr.record_strike(&account.id);
                             last_error = format!("Account {} OAuth error: {}", account.id, message);
                             continue;
                         }
-                    },
+                    }
+                } else {
+                    let stored_api_key = account.data.get("apiKey")
+                        .and_then(|k| k.as_str())
+                        .filter(|key| !key.is_empty())
+                        .map(str::to_owned);
+                    match stored_api_key {
+                        Some(key) => key,
+                        None => match crate::api::handlers::oauth::access_token(&self.pool, &account).await {
+                            Ok(token) => token,
+                            Err(message) => {
+                                self.account_mgr.record_strike(&account.id);
+                                last_error = format!("Account {} OAuth error: {}", account.id, message);
+                                continue;
+                            }
+                        },
+                    }
                 };
 
                 let base_url = account.data.get("baseUrl")
