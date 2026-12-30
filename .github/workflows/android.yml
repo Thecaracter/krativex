@@ -81,7 +81,10 @@ jobs:
 
           chat_req() {
             local model="$1" name="$2"
-            name="${name%.json}"
+            if [[ "$name" == *.json ]]; then
+              echo "chat_req expects a basename without .json: $name" >&2
+              return 2
+            fi
             curl -sS -o "$ROOT/$name.json" -w "%{http_code}" \
               -H "Content-Type: application/json" \
               -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"halo\"}],\"stream\":false}" \
@@ -92,7 +95,10 @@ jobs:
           # admin API call: method path body name -> status in $ROOT/<name>.status
           api() {
             local method="$1" path="$2" body="$3" name="$4"
-            name="${name%.json}"
+            if [[ "$name" == *.json ]]; then
+              echo "api expects a basename without .json: $name" >&2
+              return 2
+            fi
             curl -sS -o "$ROOT/$name.json" -w "%{http_code}" -X "$method" \
               -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
               ${body:+-d "$body"} \
@@ -120,26 +126,26 @@ jobs:
 
           echo "=== 3b) MODEL PICKER: endpoint provider models + routing ID persis ==="
           curl -fsS http://127.0.0.1:20128/v1/models -o "$ROOT/v1-models.json"
-          api GET /api/providers/ci-mock-openai/models '' provider-models-empty.json
+          api GET /api/providers/ci-mock-openai/models '' provider-models-empty
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             -d '{"id":"mock-model","name":"Mock Model"}' \
             http://127.0.0.1:20128/api/providers/ci-mock-openai/models -o "$ROOT/add-provider-model.json"
-          api GET /api/providers/ci-mock-openai/models '' provider-models-active.json
+          api GET /api/providers/ci-mock-openai/models '' provider-models-active
           chat_req "openai/mock-model" "chat-picker-id-ok"
           chat_req "openai/gpt-4o-unlisted" "chat-unlisted-id-negative"
           echo "=== 3c) PROVIDER NONAKTIF: model tidak muncul di picker ==="
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             -d '{"id":"ci-mock-off","provider":"tidakada","authType":"apikey","name":"CI Inactive","apiKey":"sk-ci-mock","baseUrl":"http://127.0.0.1:20999/v1","isActive":false,"priority":2}' \
             http://127.0.0.1:20128/api/providers -o "$ROOT/provider-inactive.json"
-          api POST /api/providers/ci-mock-off/models '{"id":"inactive-model","name":"Inactive Model"}' add-inactive-model.json
-          api GET /api/providers/ci-mock-off/models '' provider-models-inactive.json
+          api POST /api/providers/ci-mock-off/models '{"id":"inactive-model","name":"Inactive Model"}' add-inactive-model
+          api GET /api/providers/ci-mock-off/models '' provider-models-inactive
 
           echo "=== 4) CEK ENDPOINT 9ROUTER LAIN ==="
-          api GET /api/combos '' combos.json
-          api GET /api/keys '' keys.json
-          api GET /api/settings '' settings.json
-          api GET /api/usage/stats '' usage-stats.json
-          api GET /api/providers '' providers.json
+          api GET /api/combos '' combos
+          api GET /api/keys '' keys
+          api GET /api/settings '' settings
+          api GET /api/usage/stats '' usage-stats
+          api GET /api/providers '' providers
 
           echo "=== 3d) IMPORT BACKUP JSON 9ROUTER (format /api/settings/database) ==="
           python3 - "$ROOT" <<'PY'
@@ -172,28 +178,28 @@ jobs:
           chat_req "backupcombo" "chat-after-import-combo"
           chat_req "bkprov/mock-model" "chat-after-import-adapted"
           chat_req "openai/mock-model" "chat-after-import-openai"
-          api GET /api/providers '' providers-after-import.json
-          api GET /api/combos '' combos-after-import.json
-          api GET /api/keys '' keys-after-import.json
-          api GET /api/settings '' settings-after-import.json
+          api GET /api/providers '' providers-after-import
+          api GET /api/combos '' combos-after-import
+          api GET /api/keys '' keys-after-import
+          api GET /api/settings '' settings-after-import
 
           # Export: GET /api/settings/database = format backup JSON 9Router (upstream).
-          api GET /api/settings/database '' export-backup.json
+          api GET /api/settings/database '' export-backup
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==sorted(['settings','providerConnections','providerNodes','proxyPools','apiKeys','combos','modelAliases','customModels','mitmAlias','pricing']), d.keys(); assert len(d['providerConnections'])==2 and [c['name'] for c in d['combos']]==['backupcombo'] and d['apiKeys'][0]['key']=='sk-bk-client'" "$ROOT/export-backup.json"
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); d['combos'][0]['name']='reimportcombo'; d['settings']['comboStrategy']='roundrobin'; json.dump(d, open(sys.argv[2],'w'))" "$ROOT/export-backup.json" "$ROOT/import-backup-body2.json"
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             --data-binary @"$ROOT/import-backup-body2.json" \
             http://127.0.0.1:20128/api/settings/database -o "$ROOT/import-backup2.json"
           chat_req "reimportcombo" "chat-after-reimport"
-          api GET /api/combos '' combos-after-reimport.json
-          api GET /api/settings '' settings-after-reimport.json
+          api GET /api/combos '' combos-after-reimport
+          api GET /api/settings '' settings-after-reimport
 
           # Provider node + prefix untuk openai-compatible-chat-*: impor seperti upstream.
-          api POST /api/provider-nodes '{"id":"openai-compatible-chat-bkn","type":"openai-compatible","name":"BK Node","prefix":"bknode","baseUrl":"http://127.0.0.1:20999/v1","apiType":"chat"}' provider-node-bk.json
-          api POST /api/providers '{"id":"bk-node-conn","provider":"bknode","authType":"apikey","name":"BK Node Conn","apiKey":"sk-bk-node","baseUrl":"http://127.0.0.1:20999/v1","priority":3}' provider-bk-node.json
-          api POST /api/providers/bk-node-conn/models '{"id":"node-model","name":"Node Model"}' model-bk-node.json
-          api GET /api/providers/bk-node-conn/models '' models-bk-node.json
-          api GET /api/provider-nodes '' provider-nodes-bk.json
+          api POST /api/provider-nodes '{"id":"openai-compatible-chat-bkn","type":"openai-compatible","name":"BK Node","prefix":"bknode","baseUrl":"http://127.0.0.1:20999/v1","apiType":"chat"}' provider-node-bk
+          api POST /api/providers '{"id":"bk-node-conn","provider":"bknode","authType":"apikey","name":"BK Node Conn","apiKey":"sk-bk-node","baseUrl":"http://127.0.0.1:20999/v1","priority":3}' provider-bk-node
+          api POST /api/providers/bk-node-conn/models '{"id":"node-model","name":"Node Model"}' model-bk-node
+          api GET /api/providers/bk-node-conn/models '' models-bk-node
+          api GET /api/provider-nodes '' provider-nodes-bk
 
           # Kembalikan backup awal supaya step berikutnya (4b) berjalan di atas backup asli yang benar (backupcombo)
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
@@ -757,6 +763,17 @@ jobs:
             http://127.0.0.1:20128/api/combos -o shots/seed-combo.json
           echo "Combo seeded:"
           cat shots/seed-combo.json; echo
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          provider = json.loads(Path("shots/seed-provider.json").read_text(encoding="utf-8"))
+          model = json.loads(Path("shots/seed-model.json").read_text(encoding="utf-8"))
+          combo = json.loads(Path("shots/seed-combo.json").read_text(encoding="utf-8"))
+          assert provider.get("success") is True, provider
+          assert model.get("success") is True, model
+          assert combo.get("name") == "seed-combo", combo
+          assert combo.get("models") == ["anthropic/claude-3-5-haiku"], combo
+          PY
 
           echo "=== UJI PICKER COMBO vs MODEL LANGSUNG ==="
           tap_label "combo"
@@ -764,25 +781,20 @@ jobs:
           "$ADB" exec-out screencap -p > shots/05-picker-combo.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-combo.xml > /dev/null 2>&1 || echo "(dump picker combo gagal)"
           "$ADB" shell cat /sdcard/ui-picker-combo.xml > shots/ui-picker-combo.xml 2>/dev/null || true
-          # Tutup sheet sebelum tap tab Model
-          tap_label "Kembali" || tap_label "✕" || true
-          sleep 1
-          tap_label "combo"
-          sleep 1
-          # Pilih model langsung: tap tab Model
+          # Tab Model ada pada sheet yang sama; jangan tutup/reopen dengan tap tebakan.
           tap_label "Model"
           sleep 2
           "$ADB" exec-out screencap -p > shots/06-picker-model.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-model.xml > /dev/null 2>&1 || echo "(dump picker model gagal)"
           "$ADB" shell cat /sdcard/ui-picker-model.xml > shots/ui-picker-model.xml 2>/dev/null || true
-          tap_label "claude-3-5-haiku" || tap_label "anthropic/claude-3-5-haiku" || true
+          tap_label "Claude 3.5 Haiku · anthropic/claude-3-5-haiku"
           sleep 2
           "$ADB" exec-out screencap -p > shots/07-model-selected.png
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
           "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
-          # Tutup picker sheet sebelum tap 9Router
-          tap_label "Kembali" || tap_label "✕" || true
+          # Pilih aksi tutup yang memang ada pada sheet; gagal jelas jika sheet tidak menutup.
+          tap_label "✕"
           sleep 1
 
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
