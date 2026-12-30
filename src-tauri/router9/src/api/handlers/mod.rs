@@ -15,3 +15,4 @@ pub mod oauth;
 pub mod oauth_device;
 pub mod proxy_pools;
 pub mod pxpipe;
+pub mod backup;

@@ -506,8 +506,9 @@ pub async fn import_router_backup_json(
     let backup_path = target.with_extension("sqlite.before-json-import");
     let _ = std::fs::copy(&target, &backup_path);
 
+    let target_for_blocking = target.clone();
     let report = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
-        let mut conn = rusqlite::Connection::open(&target).map_err(|e| e.to_string())?;
+        let mut conn = rusqlite::Connection::open(&target_for_blocking).map_err(|e| e.to_string())?;
         router9::db::migrate(&conn).map_err(|e| e.to_string())?;
         let rep = router9::db::repos::backup::import_backup(&conn, &payload)?;
         // Tetap jaga gateway lokal bebas login (sama seperti import sqlite).

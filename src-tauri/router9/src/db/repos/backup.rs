@@ -5,7 +5,7 @@
 //! combos, modelAliases, customModels, mitmAlias, pricing }`. Semantik sama
 //! dengan `importDb()` upstream: ganti semua tabel domain dalam satu transaksi.
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -141,7 +141,6 @@ pub fn import_backup(conn: &Connection, payload: &Value) -> Result<JsonImportRep
     }
 
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-
     tx.execute_batch(
         "DELETE FROM settings;
          DELETE FROM providerConnections;
@@ -319,7 +318,7 @@ pub fn import_backup(conn: &Connection, payload: &Value) -> Result<JsonImportRep
 
     // Combos
     let mut combo_names = Vec::new();
-    for (i, c) in combos.iter().enumerate() {
+    for c in combos.iter() {
         let name = s(c, "name").unwrap();
         let models_json = json_text(c.get("models").unwrap_or(&Value::Null), json!([]));
         tx.execute(
@@ -382,6 +381,193 @@ pub fn import_backup(conn: &Connection, payload: &Value) -> Result<JsonImportRep
         combos: combo_names,
         models,
     })
+}
+
+/// Ekspor DB ke format backup JSON 9Router (kebalikan `import_backup`):
+/// `{ settings, providerConnections, providerNodes, proxyPools, apiKeys,
+/// combos, modelAliases, customModels, mitmAlias, pricing }`.
+pub fn export_backup(conn: &Connection) -> Result<Value, String> {
+    let settings: Value = conn
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| r.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| json!({}));
+
+    let mut stmt = conn
+        .prepare("SELECT id, provider, authType, name, email, priority, isActive, data, createdAt, updatedAt FROM providerConnections ORDER BY priority, id")
+        .map_err(|e| e.to_string())?;
+    let provider_connections: Vec<Value> = stmt
+        .query_map([], |r| {
+            let data: String = r.get(7)?;
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), json!(r.get::<_, String>(0)?));
+            obj.insert("provider".into(), json!(r.get::<_, String>(1)?));
+            obj.insert("authType".into(), json!(r.get::<_, String>(2)?));
+            obj.insert("name".into(), json!(r.get::<_, Option<String>>(3)?));
+            obj.insert("email".into(), json!(r.get::<_, Option<String>>(4)?));
+            obj.insert("priority".into(), json!(r.get::<_, Option<i64>>(5)?));
+            obj.insert("isActive".into(), json!(r.get::<_, i64>(6)? != 0));
+            obj.insert("createdAt".into(), json!(r.get::<_, String>(8)?));
+            obj.insert("updatedAt".into(), json!(r.get::<_, String>(9)?));
+            if let Some(Value::Object(map)) = serde_json::from_str::<Value>(&data).ok() {
+                for (k, v) in map {
+                    obj.entry(k).or_insert(v);
+                }
+            }
+            Ok(Value::Object(obj))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut nodes_stmt = conn
+        .prepare("SELECT id, type, name, data, createdAt, updatedAt FROM providerNodes ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let provider_nodes: Vec<Value> = nodes_stmt
+        .query_map([], |r| {
+            let data: String = r.get(3)?;
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), json!(r.get::<_, String>(0)?));
+            obj.insert("type".into(), json!(r.get::<_, Option<String>>(1)?));
+            obj.insert("name".into(), json!(r.get::<_, Option<String>>(2)?));
+            obj.insert("createdAt".into(), json!(r.get::<_, String>(4)?));
+            obj.insert("updatedAt".into(), json!(r.get::<_, String>(5)?));
+            if let Some(Value::Object(map)) = serde_json::from_str::<Value>(&data).ok() {
+                for (k, v) in map {
+                    obj.entry(k).or_insert(v);
+                }
+            }
+            Ok(Value::Object(obj))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut pools_stmt = conn
+        .prepare("SELECT id, isActive, testStatus, data, createdAt, updatedAt FROM proxyPools ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let proxy_pools: Vec<Value> = pools_stmt
+        .query_map([], |r| {
+            let data: String = r.get(3)?;
+            let mut obj = serde_json::Map::new();
+            obj.insert("id".into(), json!(r.get::<_, String>(0)?));
+            obj.insert("isActive".into(), json!(r.get::<_, i64>(1)? != 0));
+            obj.insert("testStatus".into(), json!(r.get::<_, Option<String>>(2)?));
+            obj.insert("createdAt".into(), json!(r.get::<_, String>(4)?));
+            obj.insert("updatedAt".into(), json!(r.get::<_, String>(5)?));
+            if let Some(Value::Object(map)) = serde_json::from_str::<Value>(&data).ok() {
+                for (k, v) in map {
+                    obj.entry(k).or_insert(v);
+                }
+            }
+            Ok(Value::Object(obj))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut keys_stmt = conn
+        .prepare("SELECT id, key, name, machineId, isActive, createdAt, accessRestricted, accessAllow FROM apiKeys ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let api_keys: Vec<Value> = keys_stmt
+        .query_map([], |r| {
+            let allow: Option<String> = r.get(7)?;
+            let allow: Vec<Value> = allow
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "key": r.get::<_, String>(1)?,
+                "name": r.get::<_, Option<String>>(2)?,
+                "machineId": r.get::<_, Option<String>>(3)?,
+                "isActive": r.get::<_, i64>(4)? != 0,
+                "createdAt": r.get::<_, String>(5)?,
+                "access": { "restricted": r.get::<_, i64>(6)? != 0, "allow": allow },
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let mut combos_stmt = conn
+        .prepare("SELECT id, name, kind, models, createdAt, updatedAt FROM combos ORDER BY id")
+        .map_err(|e| e.to_string())?;
+    let combos: Vec<Value> = combos_stmt
+        .query_map([], |r| {
+            let models: String = r.get(3)?;
+            let models: Value = serde_json::from_str(&models).unwrap_or_else(|_| json!([]));
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "kind": r.get::<_, Option<String>>(2)?,
+                "models": models,
+                "createdAt": r.get::<_, String>(4)?,
+                "updatedAt": r.get::<_, String>(5)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let kv_scope = |scope: &str| -> Result<Value, String> {
+        let mut st = conn
+            .prepare("SELECT key, value FROM kv WHERE scope = ?1 ORDER BY key")
+            .map_err(|e| e.to_string())?;
+        let mut map = serde_json::Map::new();
+        let rows = st
+            .query_map(params![scope], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (k, v) = row.map_err(|e| e.to_string())?;
+            map.insert(k, serde_json::from_str(&v).unwrap_or(Value::String(v)));
+        }
+        Ok(Value::Object(map))
+    };
+    let custom_models: Vec<Value> = kv_scope("customModels")?
+        .as_object()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+
+    Ok(json!({
+        "settings": settings,
+        "providerConnections": provider_connections,
+        "providerNodes": provider_nodes,
+        "proxyPools": proxy_pools,
+        "apiKeys": api_keys,
+        "combos": combos,
+        "modelAliases": kv_scope("modelAliases")?,
+        "customModels": custom_models,
+        "mitmAlias": kv_scope("mitmAlias")?,
+        "pricing": kv_scope("pricing")?,
+    }))
+}
+
+/// Pastikan settings lokal Krativex (requireApiKey=false, requireLogin=false)
+/// untuk gateway di-dalamkan (single-user). Copy dari gateway.rs untuk kompatibilitas.
+pub fn ensure_local_settings_compat(conn: &Connection) -> Result<(), String> {
+    let settings = conn
+        .query_row("SELECT data FROM settings WHERE id = 1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap_or_else(|_| "{}".to_string());
+    let mut s: serde_json::Value =
+        serde_json::from_str(&settings).unwrap_or_else(|_| json!({}));
+    let obj = s
+        .as_object_mut()
+        .ok_or("settings router9 bukan object JSON")?;
+    obj.insert("requireApiKey".into(), json!(false));
+    obj.insert("requireLogin".into(), json!(false));
+    let json = s.to_string();
+    conn.execute(
+        "INSERT INTO settings (id, data) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
+        params![json],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -458,5 +644,20 @@ mod tests {
         assert_eq!(cnt, 1);
         let st2: String = conn.query_row("SELECT data FROM settings WHERE id=1", [], |r| r.get(0)).unwrap();
         assert!(st2.contains("fallback"));
+
+        // Ekspor: bentuknya harus bisa diimpor balik (round-trip) dengan data sama.
+        let exported = export_backup(&conn).unwrap();
+        let keys: Vec<&str> = exported.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys.len(), 10);
+        for k in ["settings", "providerConnections", "providerNodes", "proxyPools", "apiKeys", "combos", "modelAliases", "customModels", "mitmAlias", "pricing"] {
+            assert!(exported.get(k).is_some(), "missing {}", k);
+        }
+        // Data sesensitif tetap di ekspor (itu inti backup); cek juga versi tanpa rahasia? Tidak — import round-trip.
+        let conn2 = mem();
+        let rep2 = import_backup(&conn2, &exported).unwrap();
+        assert_eq!(rep2.providers, 3);
+        assert_eq!(rep2.combos, vec!["capek"]);
+        let exported2 = export_backup(&conn2).unwrap();
+        assert_eq!(exported, exported2);
     }
 }

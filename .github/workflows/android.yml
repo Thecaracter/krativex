@@ -175,6 +175,24 @@ jobs:
           api GET /api/keys '' keys-after-import.json
           api GET /api/settings '' settings-after-import.json
 
+          # Export (GET /api/settings/database): format backup JSON 9Router upstream.
+          api GET /api/settings/database '' export-backup.json
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==sorted(['settings','providerConnections','providerNodes','proxyPools','apiKeys','combos','modelAliases','customModels','mitmAlias','pricing']), d.keys(); assert len(d['providerConnections'])==2 and [c['name'] for c in d['combos']]==['backupcombo'] and d['apiKeys'][0]['key']=='sk-bk-client'" "$ROOT/export-backup.json"
+          python3 -c "import json,sys; d=json.load(open(sys.argv[1])); b=json.loads(d['backupJson']); b['combos'][0]['name']='reimportcombo'; b['settings']['comboStrategy']='roundrobin'; json.dump({'backupJson':json.dumps(b)}, open(sys.argv[2],'w'))" "$ROOT/import-backup-body.json" "$ROOT/import-backup-body2.json"
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            --data-binary @"$ROOT/import-backup-body2.json" \
+            http://127.0.0.1:20128/api/krativex/import-backup-json -o "$ROOT/import-backup2.json"
+          chat_req "reimportcombo" "chat-after-reimport"
+          api GET /api/combos '' combos-after-reimport.json
+          api GET /api/settings '' settings-after-reimport.json
+
+          # Provider node + prefix untuk openai-compatible-chat-*: impor seperti upstream.
+          api POST /api/provider-nodes '{"id":"openai-compatible-chat-bkn","type":"openai-compatible","name":"BK Node","prefix":"bknode","baseUrl":"http://127.0.0.1:20999/v1","apiType":"chat"}' provider-node-bk.json
+          api POST /api/providers '{"id":"bk-node-conn","provider":"bknode","authType":"apikey","name":"BK Node Conn","apiKey":"sk-bk-node","baseUrl":"http://127.0.0.1:20999/v1","priority":3}' provider-bk-node.json
+          api POST /api/providers/bk-node-conn/models '{"id":"node-model","name":"Node Model"}' model-bk-node.json
+          api GET /api/providers/bk-node-conn/models '' models-bk-node.json
+          api GET /api/provider-nodes '' provider-nodes-bk.json
+
           python3 - "$ROOT" <<'PY'
           import json
           import sys
