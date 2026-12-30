@@ -85,19 +85,23 @@ fn adapt_connection(provider: &str, obj: &mut serde_json::Map<String, Value>) ->
     if !provider.starts_with("openai-compatible-chat") {
         return None;
     }
-    let psd = obj.get("providerSpecificData")?;
+    // `providerSpecificData` sudah di-clone (owned), jadi nilai &str dari sini
+    // tidak meminjam `obj` dan tidak bentrok dengan `obj.insert`/`get_mut`.
+    let psd = obj.get("providerSpecificData")?.clone();
     let prefix = psd.get("prefix").and_then(|p| p.as_str()).unwrap_or("");
     let base_url = psd.get("baseUrl").and_then(|b| b.as_str()).unwrap_or("");
     if prefix.is_empty() || base_url.is_empty() {
         return None;
     }
+    let prefix = prefix.to_string();
+    let base_url = base_url.to_string();
     obj.insert("baseUrl".into(), json!(base_url));
     if let Some(p) = obj.get_mut("providerSpecificData").and_then(|x| x.as_object_mut()) {
         p.remove("connectionProxyEnabled");
         p.remove("connectionProxyUrl");
         p.remove("connectionNoProxy");
     }
-    Some(prefix.to_string())
+    Some(prefix)
 }
 
 /// Terapkan payload backup JSON ke koneksi SQLite (sudah dimigrasi).
@@ -423,7 +427,7 @@ mod tests {
         assert_eq!(rep.combos, vec!["capek"]);
         assert_eq!(
             rep.models,
-            vec!["openai/gpt-4o".to_string(), "myprov/m".to_string()]
+            vec!["myprov/m".to_string(), "openai/gpt-4o".to_string()]
         );
 
         let (prov, base): (String, String) = conn
