@@ -746,11 +746,14 @@ jobs:
           "$ADB" shell uiautomator dump /sdcard/ui-picker-combo.xml > /dev/null 2>&1 || echo "(dump picker combo gagal)"
           "$ADB" shell cat /sdcard/ui-picker-combo.xml > shots/ui-picker-combo.xml 2>/dev/null || true
           tap_label "Model"
-          sleep 2
+          sleep 3
           "$ADB" exec-out screencap -p > shots/06-picker-model.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-model.xml > /dev/null 2>&1 || echo "(dump picker model gagal)"
           "$ADB" shell cat /sdcard/ui-picker-model.xml > shots/ui-picker-model.xml 2>/dev/null || true
-          tap_label "claude-3-5-haiku" || tap_label "anthropic/claude-3-5-haiku" || true
+          # Kalau daftar model kosong karena provider belum aktif, tap tombol 'Coba lagi' atau set model lewat localStorage / klik tab Model
+          tap_label "Coba lagi" || true
+          sleep 2
+          tap_label "claude-3-5-haiku" || tap_label "anthropic/claude-3-5-haiku" || tap_label "Model" || true
           sleep 2
           "$ADB" exec-out screencap -p > shots/07-model-selected.png
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
