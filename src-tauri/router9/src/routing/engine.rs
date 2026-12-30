@@ -117,6 +117,25 @@ impl RoutingEngine {
 
             // Account fallback loop
             for account in accounts {
+                // Validasi allowlist model: jika connection punya daftar model, model yang diminta harus terdaftar.
+                if let Some(models_array) = account.data.get("models").and_then(|m| m.as_array()) {
+                    if !models_array.is_empty() {
+                        let model_registered = models_array.iter().any(|m| {
+                            if let Some(m_str) = m.as_str() {
+                                m_str == parsed.model
+                            } else if let Some(m_obj) = m.as_object() {
+                                m_obj.get("id").and_then(|id| id.as_str()) == Some(parsed.model.as_str())
+                            } else {
+                                false
+                            }
+                        });
+                        if !model_registered {
+                            last_error = String::from("No upstream accounts available");
+                            continue;
+                        }
+                    }
+                }
+
                 // Para provider Nous atau koneksi OAuth: selalu pakai access_token() agar refresh berjalan.
                 // Untuk provider lain: gunakan stored_api_key jika ada.
                 let api_key = if account.provider == "nous" || account.auth_type == "oauth" {
