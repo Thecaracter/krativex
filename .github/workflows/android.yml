@@ -193,6 +193,11 @@ jobs:
           api GET /api/providers/bk-node-conn/models '' models-bk-node.json
           api GET /api/provider-nodes '' provider-nodes-bk.json
 
+          # Kembalikan backup awal supaya step berikutnya (4b) berjalan di atas backup asli yang benar (backupcombo)
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            --data-binary @"$ROOT/import-backup-body.json" \
+            http://127.0.0.1:20128/api/settings/database -o "$ROOT/import-backup-restore.json"
+
           python3 - "$ROOT" <<'PY'
           import json
           import sys
