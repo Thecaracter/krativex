@@ -175,7 +175,7 @@ jobs:
           api GET /api/keys '' keys-after-import.json
           api GET /api/settings '' settings-after-import.json
 
-          # Export (GET /api/settings/database): format backup JSON 9Router upstream.
+          # Export: GET /api/settings/database = format backup JSON 9Router (upstream).
           api GET /api/settings/database '' export-backup.json
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); assert sorted(d)==sorted(['settings','providerConnections','providerNodes','proxyPools','apiKeys','combos','modelAliases','customModels','mitmAlias','pricing']), d.keys(); assert len(d['providerConnections'])==2 and [c['name'] for c in d['combos']]==['backupcombo'] and d['apiKeys'][0]['key']=='sk-bk-client'" "$ROOT/export-backup.json"
           python3 -c "import json,sys; d=json.load(open(sys.argv[1])); b=json.loads(d['backupJson']); b['combos'][0]['name']='reimportcombo'; b['settings']['comboStrategy']='roundrobin'; json.dump({'backupJson':json.dumps(b)}, open(sys.argv[2],'w'))" "$ROOT/import-backup-body.json" "$ROOT/import-backup-body2.json"
