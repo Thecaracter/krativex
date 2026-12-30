@@ -1147,7 +1147,7 @@ jobs:
 
           from_ver, latest_tag = sys.argv[1], sys.argv[2]
           logcat = Path("shots/logcat-updater.txt").read_text(encoding="utf-8", errors="replace")
-          bar_xml = Path("shots/ui-upd-bar.xml").read_text(encoding="utf-8", errors="replace")
+          tap_xml = Path("shots/ui-upd-tap.xml").read_text(encoding="utf-8", errors="replace")
           assert re.search(r"krativex-update\] check current=%s latest=\S+ available=true" % re.escape(from_ver), logcat), (
               "marker cek update available=true tidak ada"
           )
@@ -1155,9 +1155,20 @@ jobs:
           m = re.search(r"krativex-update\] checksum cocok: ([0-9a-f]{64})", logcat)
           assert m, "checksum SHA-256 tidak cocok / tidak terverifikasi"
           assert "krativex-update] membuka installer Android" in logcat, "installer Android tidak dibuka"
-          bar_root = ET.fromstring(bar_xml)
-          assert any(n.get("text") == "Update" and n.get("clickable") == "true" for n in bar_root.iter("node")), (
-              "tombol Update yang dapat ditekan tidak terlihat di UI tree"
+          tap_root = ET.fromstring(tap_xml)
+          banner_text = [n.get("text", "") for n in tap_root.iter("node") if n.get("resource-id") == "updateText"]
+          expected_banner = "Update %s tersedia (terpasang v%s)" % (latest_tag, from_ver)
+          assert expected_banner in banner_text, (
+              "banner versi update yang diharapkan tidak terlihat sebelum tombol ditekan: "
+              "expected=%r actual=%r" % (expected_banner, banner_text)
+          )
+          assert any(
+              n.get("resource-id") == "updateGo"
+              and n.get("text") == "Update"
+              and n.get("clickable") == "true"
+              for n in tap_root.iter("node")
+          ), (
+              "tombol Update yang dapat ditekan tidak terlihat di UI tree sebelum ditekan"
           )
           resumed = Path("shots/updater-activities.txt").read_text(encoding="utf-8", errors="replace")
           window = Path("shots/updater-window.txt").read_text(encoding="utf-8", errors="replace")
