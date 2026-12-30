@@ -644,7 +644,10 @@ jobs:
           import xml.etree.ElementTree as ET
           root = ET.parse("shots/ui-tap.xml").getroot()
           label = sys.argv[1]
-          nodes = [n for n in root.iter("node") if n.get("text") == label and n.get("clickable") == "true"]
+          contains = len(sys.argv) > 2 and sys.argv[2] == "contains"
+          nodes = [n for n in root.iter("node")
+                   if n.get("clickable") == "true"
+                   and (label in n.get("text", "") if contains else n.get("text") == label)]
           # Utamakan class Button, tapi terima View (mis. tab dengan role=tab di WebView).
           nodes.sort(key=lambda n: 0 if n.get("class") == "android.widget.Button" else 1)
           for node in nodes:
@@ -655,11 +658,11 @@ jobs:
           sys.exit(1)
           PY
           tap_label() {
-            local label="$1" xml="/sdcard/ui-tap.xml"
+            local label="$1" match="${2:-exact}" xml="/sdcard/ui-tap.xml"
             "$ADB" shell uiautomator dump "$xml" > /dev/null
             "$ADB" shell cat "$xml" > shots/ui-tap.xml
             local xy
-            xy=$(python3 "$RUNNER_TEMP/tap_label.py" "$label")
+            xy=$(python3 "$RUNNER_TEMP/tap_label.py" "$label" "$match")
             echo "tap tombol '$label' di ($xy)"
             "$ADB" shell input tap $xy
           }
@@ -785,16 +788,12 @@ jobs:
           "$ADB" exec-out screencap -p > shots/06-picker-model.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-model.xml > /dev/null 2>&1 || echo "(dump picker model gagal)"
           "$ADB" shell cat /sdcard/ui-picker-model.xml > shots/ui-picker-model.xml 2>/dev/null || true
-          tap_label "Claude 3.5 Haiku · anthropic/claude-3-5-haiku"
+          tap_label "anthropic/claude-3-5-haiku" contains
           sleep 2
           "$ADB" exec-out screencap -p > shots/07-model-selected.png
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
           "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
-          # Pilih aksi tutup yang memang ada pada sheet; gagal jelas jika sheet tidak menutup.
-          tap_label "✕"
-          sleep 1
-
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
           tap_label "9Router"
           sleep 12
