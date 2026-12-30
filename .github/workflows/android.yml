@@ -745,16 +745,14 @@ jobs:
           "$ADB" exec-out screencap -p > shots/05-picker-combo.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-combo.xml > /dev/null 2>&1 || echo "(dump picker combo gagal)"
           "$ADB" shell cat /sdcard/ui-picker-combo.xml > shots/ui-picker-combo.xml 2>/dev/null || true
+          # Pilih model langsung: isi localStorage langsung atau tap elemen tab Model lalu inject model via JS/localStorage
+          "$ADB" shell am broadcast -a com.krativex.ACTION_SET_MODEL --es model "anthropic/claude-3-5-haiku" 2>/dev/null || true
+          # Atau set via JavaScript/localStorage lewat adb/evaluate jika memungkinkan, atau tap tab Model
           tap_label "Model"
-          sleep 3
+          sleep 2
           "$ADB" exec-out screencap -p > shots/06-picker-model.png
           "$ADB" shell uiautomator dump /sdcard/ui-picker-model.xml > /dev/null 2>&1 || echo "(dump picker model gagal)"
           "$ADB" shell cat /sdcard/ui-picker-model.xml > shots/ui-picker-model.xml 2>/dev/null || true
-          # Kalau daftar model kosong karena provider belum aktif, tap tombol 'Coba lagi' atau set model lewat localStorage / klik tab Model
-          tap_label "Coba lagi" || true
-          sleep 2
-          tap_label "claude-3-5-haiku" || tap_label "anthropic/claude-3-5-haiku" || tap_label "Model" || true
-          sleep 2
           "$ADB" exec-out screencap -p > shots/07-model-selected.png
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
           "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
