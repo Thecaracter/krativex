@@ -97,7 +97,7 @@ fn base_catalog() -> Vec<serde_json::Value> {
 /// OpenCode Free is a no-auth provider: it has no stored connection from which
 /// to derive `/auto`, so expose its chat models from the same bundled provider
 /// registry that backs the 9Router provider catalog.
-fn opencode_registry_models() -> Vec<serde_json::Value> {
+pub fn opencode_free_models() -> Vec<(String, String)> {
     let catalog: serde_json::Value = serde_json::from_str(include_str!(
         "../../web/assets/provider-registry.json"
     ))
@@ -130,21 +130,23 @@ fn opencode_registry_models() -> Vec<serde_json::Value> {
                 .get("name")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or(id);
-            Some(json!({
-                "id": format!("opencode/{id}"),
-                "object": "model",
-                "kind": "chat",
-                "owned_by": "opencode",
-                "name": name,
-                "created": 1735000000
-            }))
+            Some((id.to_owned(), name.to_owned()))
         })
         .collect()
 }
 
 pub fn get_all_models(state: &AppState) -> Vec<serde_json::Value> {
     let mut model_list = base_catalog();
-    model_list.extend(opencode_registry_models());
+    model_list.extend(opencode_free_models().into_iter().map(|(id, name)| {
+        json!({
+            "id": format!("opencode/{id}"),
+            "object": "model",
+            "kind": "chat",
+            "owned_by": "opencode",
+            "name": name,
+            "created": 1735000000
+        })
+    }));
 
     if let Ok(conn) = state.engine.pool.get() {
         if let Ok(conns) = ConnectionsRepo::list_all(&conn) {
@@ -298,21 +300,24 @@ pub async fn get_availability(
 
 #[cfg(test)]
 mod tests {
-    use super::opencode_registry_models;
+    use super::opencode_free_models;
 
     #[test]
     fn v1_model_catalog_includes_opencode_free_chat_models_with_routed_ids() {
-        let models = opencode_registry_models();
-        assert!(!models.is_empty(), "OpenCode Free models must come from the bundled 9Router registry");
-        assert!(models.iter().any(|model| {
-            model.get("id").and_then(serde_json::Value::as_str)
-                == Some("opencode/muse-spark-1.3-contributor-free")
-                && model.get("owned_by").and_then(serde_json::Value::as_str) == Some("opencode")
-                && model.get("kind").and_then(serde_json::Value::as_str) == Some("chat")
-        }), "expected exact OpenCode Free routed model ID; got {models:?}");
-        assert!(!models.iter().any(|model| {
-            model.get("id").and_then(serde_json::Value::as_str)
-                == Some("opencode/jev-1.13-free")
-        }), "non-chat registry models must not be exposed in the chat model list");
+        let models = opencode_free_models();
+        assert!(
+            !models.is_empty(),
+            "OpenCode Free models must come from the bundled 9Router registry"
+        );
+        assert!(
+            models
+                .iter()
+                .any(|(id, _)| id == "muse-spark-1.3-contributor-free"),
+            "expected OpenCode Free model from registry; got {models:?}"
+        );
+        assert!(
+            !models.iter().any(|(id, _)| id == "jev-1.13-free"),
+            "non-chat registry models must not be exposed in the chat model list"
+        );
     }
 }

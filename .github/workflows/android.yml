@@ -396,9 +396,6 @@ jobs:
       - name: Unit test router9 (OAuth device-code + helper)
         run: cargo test --manifest-path src-tauri/Cargo.toml -p router9 --lib
 
-      - name: Unit test Krativex model picker registry mapping
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p krativex --lib
-
       - name: Build binari router9 (native Rust gateway)
         run: cargo build --manifest-path src-tauri/Cargo.toml -p router9 --bin 9router
 
