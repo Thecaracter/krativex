@@ -907,6 +907,7 @@ jobs:
           assert home_vs_back < 0.05, "Tombol back dashboard tidak mengembalikan ke chat"
           assert home_vs_menu > 0.05, "Menu Krativex tidak terbuka dari tombol header kanan"
 
+          import xml.etree.ElementTree as ET
           from pathlib import Path
           after_xml = Path("shots/ui-after.xml").read_text(encoding="utf-8", errors="replace")
           back_xml = Path("shots/ui-back.xml").read_text(encoding="utf-8", errors="replace")
