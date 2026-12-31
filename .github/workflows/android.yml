@@ -930,6 +930,9 @@ jobs:
           "$ADB" shell uiautomator dump /sdcard/ui-model-selected.xml > /dev/null 2>&1 || echo "(dump model selected gagal)"
           "$ADB" shell cat /sdcard/ui-model-selected.xml > shots/ui-model-selected.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
+          # Ambil baseline setelah picker selesai: status koneksi/model sudah stabil,
+          # sehingga perbandingan back hanya mengukur buka/tutup dashboard.
+          "$ADB" exec-out screencap -p > shots/01-home-baseline.png
           echo "=== BUKA DASHBOARD 9ROUTER DARI UI ==="
           tap_label "9Router"
           sleep 12
@@ -987,7 +990,7 @@ jobs:
               return mask.histogram()[255] / max(1, w * (h - top))
 
           home_vs_dash = diff_ratio("shots/01-home.png", "shots/02-dashboard.png")
-          home_vs_back = diff_ratio("shots/01-home.png", "shots/03-kembali.png")
+          home_vs_back = diff_ratio("shots/01-home-baseline.png", "shots/03-kembali.png")
           home_vs_menu = diff_ratio("shots/01-home.png", "shots/04-menu.png")
           print(f"pixel diff: dashboard={home_vs_dash:.3f} kembali={home_vs_back:.3f} menu={home_vs_menu:.3f}")
           assert home_vs_dash > 0.15, (
