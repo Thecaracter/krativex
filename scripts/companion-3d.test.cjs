@@ -24,3 +24,12 @@ test("state setter exposes the actual chat state", () => {
   setState("cancelled");
   assert.equal(getState(), "cancelled");
 });
+
+test("active chat states animate while terminal states settle", () => {
+  for (const state of ["composing", "waiting", "generating"]) {
+    assert.equal(poseForState(state, 1, false).moving, true, state);
+  }
+  for (const state of ["idle", "success", "error", "cancelled"]) {
+    assert.equal(poseForState(state, 1, false).moving, false, state);
+  }
+});

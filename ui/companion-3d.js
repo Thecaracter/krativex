@@ -183,6 +183,9 @@
           cancelAnimationFrame(frame);
           frame = 0;
         } else paint();
+        global.dispatchEvent(new CustomEvent("krativex-companion-lifecycle", {
+          detail: document.hidden ? "background" : "visible"
+        }));
       };
       document.addEventListener("visibilitychange", onVisibility);
       const onMotion = () => paint();

@@ -531,6 +531,7 @@
 </div>
 
 <script src="model-picker-refresh.js"></script>
+<script src="model-picker-state.js"></script>
 <script src="companion-3d.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
@@ -581,6 +582,7 @@ const modelPickerRefresh = window.ModelPickerRefresh.createModelPickerRefreshCon
   refresh: () => refreshGateway(1, true),
   render: () => renderPicker(),
 });
+const modelPickerState = window.ModelPickerState;
 
 function welcomeHtml() {
   return `
@@ -628,8 +630,7 @@ async function loadModels() {
   }
   const list = await window.__TAURI__.core.invoke("gateway_models");
   if (!Array.isArray(list)) throw new Error("Respons daftar model dari gateway tidak valid.");
-  models = list;
-  return models;
+  return list;
 }
 
 // Cek mesin router9 lokal (jalan di dalam app).
@@ -658,19 +659,20 @@ async function refreshGateway(retries, refreshModels = true) {
     }
     if (refreshModels) {
       try {
-        await loadModels();
-        modelsError = "";
+        const next = modelPickerState.applyModelRefresh(models, { ok: true, models: await loadModels() });
+        models = next.models;
+        modelsError = next.error;
         if (modelName && !models.some((model) => model.id === modelName)) {
           modelName = "";
           localStorage.removeItem("krativex_model");
         }
       } catch (e) {
-        modelsError = e && e.message ? e.message : String(e);
-        models = [];
+        const next = modelPickerState.applyModelRefresh(models, { ok: false, error: e });
+        models = next.models;
+        modelsError = next.error;
       }
     }
   } else {
-    models = [];
     modelsError = "Gateway lokal belum siap.";
   }
   updateHeader();
@@ -977,6 +979,13 @@ function renderPickerList() {
     if (dashboard) dashboard.onclick = openDashboard;
     return;
   }
+  if (modelsError) {
+    const warning = document.createElement("div");
+    warning.className = "empty-box";
+    warning.setAttribute("role", "status");
+    warning.textContent = "Refresh gagal; daftar terakhir masih ditampilkan. " + modelsError;
+    list.appendChild(warning);
+  }
   const filtered = models.filter((m) => {
     if (!q) return true;
     return (m.id || "").toLowerCase().includes(q)
@@ -1227,6 +1236,9 @@ function setAgentState(state, label, returnToIdleMs = 0) {
 }
 window.addEventListener("krativex-companion-renderer", (event) => {
   klog("companion-3d-renderer=" + event.detail);
+});
+window.addEventListener("krativex-companion-lifecycle", (event) => {
+  klog("companion-lifecycle=" + event.detail);
 });
 setAgentState("idle", "AI siap · diam");
 window.KrativexCompanion3D?.mount($("#agentCanvas"), () => $("#agentPresence")?.dataset.state || "idle");

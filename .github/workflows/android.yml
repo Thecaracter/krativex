@@ -9,6 +9,7 @@ on:
         default: ""
   push:
     branches: [main]
+    tags: ["v*"]
     paths:
       - "src-tauri/**"
       - "ui/**"
@@ -27,6 +28,9 @@ jobs:
 
       - name: Test otomatisasi refresh model picker
         run: node --test scripts/model-picker-refresh.test.cjs
+
+      - name: Test mempertahankan picker saat refresh gagal
+        run: node --test scripts/model-picker-state.test.cjs
 
       - name: Test state companion 3D dan reduced-motion
         run: node --test scripts/companion-3d.test.cjs
@@ -435,6 +439,9 @@ jobs:
       - name: Unit test router9 (OAuth device-code + helper)
         run: cargo test --manifest-path src-tauri/Cargo.toml -p router9 --lib
 
+      - name: Unit test aplikasi (termasuk parser/checksum updater)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
       - name: Build binari router9 (native Rust gateway)
         run: cargo build --manifest-path src-tauri/Cargo.toml -p router9 --bin 9router
 
@@ -786,6 +793,7 @@ jobs:
           "$ADB" shell wm size
           "$ADB" shell wm density
           "$ADB" exec-out screencap -p > shots/01-home.png
+          "$ADB" shell dumpsys meminfo com.krativex.app > shots/meminfo-home.txt
           "$ADB" shell uiautomator dump /sdcard/ui-home.xml > /dev/null 2>&1 || echo "(dump ui-home gagal — lanjut)"
           "$ADB" shell cat /sdcard/ui-home.xml > shots/ui-home.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
@@ -923,6 +931,19 @@ jobs:
           tap_label "Kembali"
           sleep 3
           "$ADB" exec-out screencap -p > shots/03-kembali.png
+          echo "=== BACKGROUND/RESUME ==="
+          "$ADB" shell input keyevent KEYCODE_HOME
+          sleep 3
+          "$ADB" shell am start -n com.krativex.app/.MainActivity
+          sleep 3
+          if ! "$ADB" shell pidof com.krativex.app > /dev/null 2>&1; then
+            echo "app tidak hidup setelah resume dari background"
+            "$ADB" logcat -d > shots/logcat-resume.txt || true
+            exit 1
+          fi
+          "$ADB" exec-out screencap -p > shots/08-resume.png
+          "$ADB" shell dumpsys meminfo com.krativex.app > shots/meminfo-resume.txt
+          "$ADB" logcat -d > shots/logcat-resume.txt || true
           "$ADB" shell uiautomator dump /sdcard/ui-back.xml > /dev/null 2>&1 || echo "(dump ui-back gagal — lanjut)"
           "$ADB" shell cat /sdcard/ui-back.xml > shots/ui-back.xml 2>/dev/null || true
           "$ADB" logcat -d > shots/logcat.txt || true
@@ -986,12 +1007,22 @@ jobs:
           picker_model_xml = Path("shots/ui-picker-model.xml").read_text(encoding="utf-8", errors="replace")
           selected_xml = Path("shots/ui-model-selected.xml").read_text(encoding="utf-8", errors="replace")
           logcat = Path("shots/logcat.txt").read_text(encoding="utf-8", errors="replace")
+          resume_logcat = Path("shots/logcat-resume.txt").read_text(encoding="utf-8", errors="replace")
           assert "agent-state=idle label=AI siap · diam" in logcat, (
               "State idle karakter AI tidak dipancarkan ke log aplikasi saat boot"
           )
           assert ("companion-3d-renderer=webgl" in logcat or "companion-3d-renderer=fallback" in logcat), (
               "Companion tidak melaporkan renderer WebGL atau fallback CSS di emulator"
           )
+          assert "companion-lifecycle=background" in resume_logcat, (
+              "Companion tidak melaporkan pause saat aplikasi masuk background"
+          )
+          assert "companion-lifecycle=visible" in resume_logcat, (
+              "Companion tidak melaporkan resume saat aplikasi kembali terlihat"
+          )
+          assert Path("shots/meminfo-home.txt").stat().st_size > 0
+          assert Path("shots/meminfo-resume.txt").stat().st_size > 0
+          print("COMPANION_BACKGROUND_RESUME_AND_MEMORY_SNAPSHOTS_OK")
           assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
               "Sheet picker Combo/Model tidak terbuka dengan dua tab"
           )
@@ -1023,7 +1054,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    needs: [gateway-routing-test, oauth-device-code-test, emulator-test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
