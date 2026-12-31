@@ -333,6 +333,21 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
     // API returns configured models from the first matching connection, not live upstream discovery.
     // Keep provider active but avoid labeling this list as upstream-verified.
     for (connection_id, provider) in &active_connections {
+        // The 9Router provider registry is the canonical catalog for standard
+        // provider models. Connections often do not duplicate that catalog in
+        // data.models; add it for every active provider connection.
+        for (id, name) in router9::api::handlers::models::provider_chat_models(provider) {
+            let full_id = routed_model_id(provider, &id);
+            if seen.insert(full_id.clone()) {
+                items.push(ModelOption {
+                    id: full_id,
+                    provider: provider.clone(),
+                    name,
+                    connected: true,
+                });
+            }
+        }
+
         let connection_path = connection_id
             .bytes()
             .map(|byte| {

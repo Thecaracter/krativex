@@ -135,6 +135,37 @@ pub fn opencode_free_models() -> Vec<(String, String)> {
         .collect()
 }
 
+/// Chat models declared by the bundled 9Router provider registry for one provider.
+/// Return the upstream IDs (not routed IDs) so callers can add the provider prefix.
+pub fn provider_chat_models(provider_id: &str) -> Vec<(String, String)> {
+    let catalog: serde_json::Value = serde_json::from_str(include_str!(
+        "../../web/assets/provider-registry.json"
+    ))
+    .expect("bundled 9Router provider registry must be valid JSON");
+    let Some(provider) = catalog.as_array().and_then(|providers| {
+        providers.iter().find(|provider| {
+            provider.get("id").and_then(serde_json::Value::as_str) == Some(provider_id)
+        })
+    }) else {
+        return Vec::new();
+    };
+    provider
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|model| model.get("kind").and_then(serde_json::Value::as_str) == Some("chat"))
+        .filter_map(|model| {
+            let id = model
+                .get("upstreamModelId")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| model.get("id").and_then(serde_json::Value::as_str))?;
+            let name = model.get("name").and_then(serde_json::Value::as_str).unwrap_or(id);
+            Some((id.to_owned(), name.to_owned()))
+        })
+        .collect()
+}
+
 pub fn get_all_models(state: &AppState) -> Vec<serde_json::Value> {
     let mut model_list = base_catalog();
     model_list.extend(opencode_free_models().into_iter().map(|(id, name)| {
@@ -319,5 +350,14 @@ mod tests {
             !models.iter().any(|(id, _)| id == "jev-1.13-free"),
             "non-chat registry models must not be exposed in the chat model list"
         );
+    }
+
+    #[test]
+    fn provider_model_catalog_returns_chat_ids_for_registered_provider() {
+        let models = super::provider_chat_models("openai");
+        assert!(!models.is_empty(), "expected OpenAI chat models from 9Router registry");
+        assert!(models.iter().any(|(id, _)| id == "gpt-4o"));
+        assert!(!models.iter().any(|(id, _)| id.contains("embedding")));
+        assert!(super::provider_chat_models("provider-that-does-not-exist").is_empty());
     }
 }
