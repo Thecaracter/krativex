@@ -439,6 +439,13 @@ jobs:
       - name: Unit test router9 (OAuth device-code + helper)
         run: cargo test --manifest-path src-tauri/Cargo.toml -p router9 --lib
 
+      - name: Install Linux dependencies for Tauri application tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential curl file libayatana-appindicator3-dev libssl-dev \
+            librsvg2-dev libwebkit2gtk-4.1-dev libxdo-dev wget
+
       - name: Unit test aplikasi (termasuk parser/checksum updater)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
