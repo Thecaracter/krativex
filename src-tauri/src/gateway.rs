@@ -290,26 +290,12 @@ pub struct ModelOption {
     pub connected: bool,
 }
 
-fn combo_model_option(
-    full_id: &str,
-    active_providers: &std::collections::HashSet<String>,
-) -> Option<ModelOption> {
-    let (provider, upstream_id) = full_id.split_once('/')?;
-    if upstream_id.is_empty() || !active_providers.contains(provider) {
-        return None;
-    }
-
-    Some(ModelOption {
-        id: full_id.to_owned(),
-        provider: provider.to_owned(),
-        name: upstream_id.to_owned(),
-        connected: true,
-    })
+fn routed_model_id(provider: &str, upstream_id: &str) -> String {
+    format!("{provider}/{upstream_id}")
 }
 
-/// Daftar model chat yang disimpan pada koneksi provider aktif di router9.
-/// Gabungkan model tersimpan pada provider dan model yang direferensikan combo.
-/// Model ID upstream diprefix provider untuk routing; errors propagate.
+/// Daftar model yang tersimpan per koneksi provider aktif melalui API 9Router.
+/// Combo bukan sumber model individual; ID upstream diprefix provider untuk routing.
 #[tauri::command]
 pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, String> {
     use std::collections::HashSet;
@@ -319,16 +305,18 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         return Err("Gateway belum jalan".into());
     }
 
-    // Provider yang punya koneksi aktif (dibaca dari SQLite lokal).
+    // Ambil ID koneksi aktif, bukan hanya provider slug. Endpoint dashboard
+    // /api/providers/{id}/models mengutamakan lookup berdasarkan connection ID;
+    // memanggilnya dengan provider slug bisa memilih koneksi lain/tidak aktif.
     let path = db_path(&app)?;
     let p2 = path.clone();
-    let active_list = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
+    let active_connections = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<(String, String)>, String> {
         let conn = rusqlite::Connection::open(&p2).map_err(|error| error.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT DISTINCT provider FROM providerConnections WHERE isActive = 1")
+            .prepare("SELECT id, provider FROM providerConnections WHERE isActive = 1 ORDER BY priority ASC, createdAt ASC")
             .map_err(|error| error.to_string())?;
         let rows = stmt
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
     })
@@ -339,30 +327,13 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
-    // Read combo members through the same 9Router API used by its dashboard.
-    let combos = fetch_router9_combos(&client, &base).await?;
-    let mut combo_models = Vec::new();
-    for combo in combos {
-        let name = combo.get("name").and_then(serde_json::Value::as_str).unwrap_or("(tanpa nama)");
-        let models = combo
-            .get("models")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| format!("Combo {name} dari 9Router tidak memiliki models array"))?;
-        for model in models {
-            let id = model
-                .as_str()
-                .ok_or_else(|| format!("Model pada combo {name} dari 9Router bukan string"))?;
-            combo_models.push(id.to_owned());
-        }
-    }
-
     let mut items: Vec<ModelOption> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     // API returns configured models from the first matching connection, not live upstream discovery.
     // Keep provider active but avoid labeling this list as upstream-verified.
-    for provider in &active_list {
-        let provider_path = provider
+    for (connection_id, provider) in &active_connections {
+        let connection_path = connection_id
             .bytes()
             .map(|byte| {
                 if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -373,22 +344,22 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
             })
             .collect::<String>();
         let response = client
-            .get(format!("{}/api/providers/{provider_path}/models", base))
+            .get(format!("{}/api/providers/{connection_path}/models", base))
             .send()
             .await
-            .map_err(|error| format!("Gagal membaca model provider {provider}: {error}"))?;
+            .map_err(|error| format!("Gagal membaca model koneksi {connection_id} ({provider}): {error}"))?;
         if !response.status().is_success() {
-            return Err(format!("router9 models provider {provider} menjawab HTTP {}", response.status()));
+            return Err(format!("router9 models koneksi {connection_id} ({provider}) menjawab HTTP {}", response.status()));
         }
         let body: serde_json::Value = response
             .json()
             .await
-            .map_err(|error| format!("Respons model provider {provider} rusak: {error}"))?;
+            .map_err(|error| format!("Respons model koneksi {connection_id} ({provider}) rusak: {error}"))?;
         let models = body
             .get("models")
             .and_then(serde_json::Value::as_array)
             .or_else(|| body.as_array())
-            .ok_or_else(|| format!("Respons model provider {provider} tidak memiliki models array atau list"))?;
+            .ok_or_else(|| format!("Respons model koneksi {connection_id} ({provider}) tidak memiliki models array atau list"))?;
         for model in models {
             let Some(id) = model.as_str().or_else(|| model.get("id").and_then(serde_json::Value::as_str)) else {
                 continue;
@@ -396,7 +367,7 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
             if id.is_empty() {
                 continue;
             }
-            let full_id = format!("{provider}/{id}");
+            let full_id = routed_model_id(provider, id);
             if seen.insert(full_id.clone()) {
                 items.push(ModelOption {
                     id: full_id,
@@ -404,15 +375,6 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
                     name: model.get("name").and_then(serde_json::Value::as_str).unwrap_or(id).to_owned(),
                     connected: true,
                 });
-            }
-        }
-    }
-
-    let active_providers: HashSet<String> = active_list.into_iter().collect();
-    for full_id in combo_models {
-        if let Some(model) = combo_model_option(&full_id, &active_providers) {
-            if seen.insert(model.id.clone()) {
-                items.push(model);
             }
         }
     }
@@ -430,29 +392,14 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
 
 #[cfg(test)]
 mod model_picker_tests {
-    use super::combo_model_option;
-    use std::collections::HashSet;
+    use super::routed_model_id;
 
     #[test]
-    fn includes_combo_only_model_for_active_provider_without_changing_routed_id() {
-        let active = HashSet::from(["openrouter".to_owned()]);
-
-        let model = combo_model_option("openrouter/openrouter/free", &active)
-            .expect("combo model from active provider should be listed");
-
-        assert_eq!(model.id, "openrouter/openrouter/free");
-        assert_eq!(model.provider, "openrouter");
-        assert_eq!(model.name, "openrouter/free");
-        assert!(model.connected);
-    }
-
-    #[test]
-    fn excludes_combo_model_when_provider_is_not_active() {
-        let active = HashSet::from(["openrouter".to_owned()]);
-
-        assert!(combo_model_option("anthropic/claude-model", &active).is_none());
-        assert!(combo_model_option("openrouter/", &active).is_none());
-        assert!(combo_model_option("invalid-model-id", &active).is_none());
+    fn provider_model_route_keeps_slashes_in_upstream_id() {
+        assert_eq!(
+            routed_model_id("openrouter", "openrouter/free-tier/model"),
+            "openrouter/openrouter/free-tier/model"
+        );
     }
 }
 

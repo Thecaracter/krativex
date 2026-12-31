@@ -809,6 +809,11 @@ jobs:
           echo "Model seeded:"
           cat shots/seed-model.json; echo
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
+            -d '{"id":"claude-3-7-sonnet-20250219","name":"Claude 3.7 Sonnet"}' \
+            http://127.0.0.1:20128/api/providers/ci-anthropic-seed/models -o shots/seed-provider-only-model.json
+          echo "Provider-only model seeded:"
+          cat shots/seed-provider-only-model.json; echo
+          curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
             -d '{"name":"seed-combo","models":["anthropic/claude-3-5-haiku","anthropic/claude-3-5-sonnet-20241022"]}' \
             http://127.0.0.1:20128/api/combos -o shots/seed-combo.json
           echo "Combo seeded:"
@@ -818,9 +823,11 @@ jobs:
           from pathlib import Path
           provider = json.loads(Path("shots/seed-provider.json").read_text(encoding="utf-8"))
           model = json.loads(Path("shots/seed-model.json").read_text(encoding="utf-8"))
+          provider_only_model = json.loads(Path("shots/seed-provider-only-model.json").read_text(encoding="utf-8"))
           combo = json.loads(Path("shots/seed-combo.json").read_text(encoding="utf-8"))
           assert provider.get("success") is True, provider
           assert model.get("success") is True, model
+          assert provider_only_model.get("success") is True, provider_only_model
           assert combo.get("name") == "seed-combo", combo
           assert combo.get("models") == [
               "anthropic/claude-3-5-haiku",
@@ -921,6 +928,10 @@ jobs:
           picker_combo_xml = Path("shots/ui-picker-combo.xml").read_text(encoding="utf-8", errors="replace")
           picker_model_xml = Path("shots/ui-picker-model.xml").read_text(encoding="utf-8", errors="replace")
           selected_xml = Path("shots/ui-model-selected.xml").read_text(encoding="utf-8", errors="replace")
+          home_xml = Path("shots/ui-home.xml").read_text(encoding="utf-8", errors="replace")
+          assert "AI siap" in home_xml and "diam" in home_xml, (
+              "Karakter/status 3D tidak menampilkan state idle yang bisa diakses"
+          )
           assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
               "Sheet picker Combo/Model tidak terbuka dengan dua tab"
           )
@@ -932,10 +943,10 @@ jobs:
           )
           model_nodes = ET.fromstring(picker_model_xml).iter("node")
           assert any(
-              "anthropic/claude-3-5-sonnet-20241022" in n.get("text", "")
+              "anthropic/claude-3-7-sonnet-20250219" in n.get("text", "")
               and n.get("clickable") == "true"
               for n in model_nodes
-          ), "Model yang hanya tercantum di combo tidak tampil sebagai pilihan model"
+          ), "Model dari koneksi provider aktif yang tidak ada di combo tidak tampil"
           assert "anthropic/claude-3-5-haiku" in selected_xml, (
               "Header/picker tidak menampilkan model yang dipilih"
           )

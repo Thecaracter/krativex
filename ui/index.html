@@ -174,6 +174,48 @@
   .typing span:nth-child(3) { animation-delay: 0.36s; }
   @keyframes blink { 0%, 80%, 100% { opacity: 0.2; transform: scale(0.85); } 40% { opacity: 1; transform: scale(1); } }
 
+  /* Tiny CSS 3D companion. No remote model/runtime; state is driven by chat events. */
+  .agent-presence {
+    min-height: 42px; display: flex; align-items: center; gap: 10px;
+    padding: 3px 14px 6px; color: var(--dim); font-size: 11px; flex-shrink: 0;
+  }
+  .agent-avatar {
+    position: relative; width: 34px; height: 34px; flex: 0 0 34px;
+    perspective: 90px; display: grid; place-items: center;
+  }
+  .agent-core {
+    position: relative; width: 23px; height: 23px; border-radius: 8px;
+    transform: rotateX(-12deg) rotateY(-22deg); transform-style: preserve-3d;
+    background: linear-gradient(145deg, #ffb074, #ff6339 58%, #a72f1b);
+    border: 1px solid rgba(255, 214, 180, .48);
+    box-shadow: 4px 5px 0 #8a2b1d, 0 6px 14px rgba(255, 106, 61, .25);
+    transition: transform .28s ease, box-shadow .28s ease;
+  }
+  .agent-core::before, .agent-core::after {
+    content: ""; position: absolute; top: 8px; width: 3px; height: 4px;
+    border-radius: 2px; background: #fff2e9; box-shadow: 0 0 5px rgba(255,255,255,.7);
+  }
+  .agent-core::before { left: 5px; } .agent-core::after { right: 5px; }
+  .agent-orbit {
+    position: absolute; width: 32px; height: 12px; border: 1px solid rgba(255,154,98,.7);
+    border-radius: 50%; transform: rotate(-28deg); opacity: .65;
+  }
+  .agent-state { font-weight: 600; letter-spacing: .1px; }
+  .agent-presence[data-state="idle"] .agent-orbit { opacity: .24; }
+  .agent-presence[data-state="composing"] .agent-core { transform: rotateX(-12deg) rotateY(-22deg) translateY(-2px) rotateZ(-5deg); }
+  .agent-presence[data-state="waiting"] .agent-orbit { animation: agentOrbit 1.4s ease-in-out infinite; }
+  .agent-presence[data-state="generating"] .agent-core { animation: agentType .48s ease-in-out infinite alternate; }
+  .agent-presence[data-state="generating"] .agent-orbit { animation: agentOrbit .8s linear infinite; }
+  .agent-presence[data-state="success"] .agent-core { box-shadow: 4px 5px 0 #26794f, 0 0 14px rgba(61,220,151,.42); background: linear-gradient(145deg,#8affc2,#28b979 60%,#126b4a); }
+  .agent-presence[data-state="error"] .agent-core { box-shadow: 4px 5px 0 #8a2b2b, 0 0 12px rgba(255,107,107,.35); background: linear-gradient(145deg,#ffaaa2,#ed5353 60%,#912c39); }
+  .agent-presence.is-paused .agent-core, .agent-presence.is-paused .agent-orbit { animation-play-state: paused !important; }
+  @keyframes agentType { from { transform: rotateX(-12deg) rotateY(-22deg) translateY(0) rotateZ(-4deg); } to { transform: rotateX(-12deg) rotateY(-22deg) translateY(-2px) rotateZ(4deg); } }
+  @keyframes agentOrbit { 50% { transform: rotate(28deg) scaleX(.84); opacity: .9; } }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-core, .agent-orbit { animation: none !important; transition: none !important; }
+    .typing span { animation: none !important; opacity: .75; }
+  }
+
   /* ── Composer ──────────────────────────────────────── */
   footer {
     display: flex; align-items: flex-end; gap: 8px;
@@ -362,6 +404,11 @@
 
 <div id="msgs"></div>
 
+<div id="agentPresence" class="agent-presence" data-state="idle" role="status" aria-live="polite" aria-atomic="true">
+  <span class="agent-avatar" aria-hidden="true"><span class="agent-orbit"></span><span class="agent-core"></span></span>
+  <span class="agent-state" id="agentStateText">AI siap · diam</span>
+</div>
+
 <footer>
   <div class="composer">
     <textarea id="input" rows="1" placeholder="Ketik pesan..."></textarea>
@@ -500,6 +547,7 @@ const msgs = $("#msgs");
 let rules = localStorage.getItem("krativex_rules") || "";
 let summary = localStorage.getItem("krativex_summary") || "";
 let history = [];
+let historyArchive = [];
 let gatewayUp = false;
 let gatewayPort = 0;
 let gatewayMode = localStorage.getItem("krativex_mode") === "model" ? "model" : "combo";
@@ -721,10 +769,12 @@ setTimeout(() => { checkUpdate(false); }, 2500);
 // Muat ulang riwayat chat dari sesi sebelumnya (memory antar-sesi)
 try {
   const saved = JSON.parse(localStorage.getItem("krativex_history") || "[]");
+  const archived = JSON.parse(localStorage.getItem("krativex_history_archive") || "[]");
+  if (Array.isArray(archived)) historyArchive = archived;
   if (Array.isArray(saved) && saved.length) {
     history = saved;
     msgs.innerHTML = "";
-    for (const m of history.slice(-30)) {
+    for (const m of [...historyArchive, ...history].slice(-30)) {
       if (m.role === "user") addMsg("user", m.content);
       else if (m.role === "assistant") addMsg("bot", m.content);
     }
@@ -732,8 +782,15 @@ try {
 } catch (e) { /* riwayat rusak -> mulai bersih */ }
 
 function persistMemory() {
-  localStorage.setItem("krativex_history", JSON.stringify(history.slice(-40)));
-  localStorage.setItem("krativex_summary", summary);
+  try {
+    localStorage.setItem("krativex_history", JSON.stringify(history));
+    localStorage.setItem("krativex_history_archive", JSON.stringify(historyArchive));
+    localStorage.setItem("krativex_summary", summary);
+    return true;
+  } catch (error) {
+    console.warn("Krativex memory persistence failed", error);
+    return false;
+  }
 }
 
 // Persona dasar Krativex — selalu dikirim sebagai system prompt
@@ -1048,6 +1105,7 @@ $("#importBackupJson").addEventListener("change", async (e) => {
 
 $("#clearHistory").onclick = () => {
   history = [];
+  historyArchive = [];
   persistMemory();
   msgs.innerHTML = welcomeHtml();
   updateMemInfo();
@@ -1100,6 +1158,22 @@ input.addEventListener("keydown", (e) => {
 sendBtn.onclick = doSend;
 
 let busy = false;
+let agentStateTimer = 0;
+function setAgentState(state, label, returnToIdleMs = 0) {
+  const presence = $("#agentPresence");
+  if (!presence) return;
+  clearTimeout(agentStateTimer);
+  presence.dataset.state = state;
+  $("#agentStateText").textContent = label;
+  if (returnToIdleMs > 0) {
+    agentStateTimer = setTimeout(() => {
+      if (!busy && !input.value.trim()) setAgentState("idle", "AI siap · diam");
+    }, returnToIdleMs);
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  $("#agentPresence")?.classList.toggle("is-paused", document.hidden);
+});
 async function doSend() {
   if (busy) return;
   const text = input.value.trim();
@@ -1137,6 +1211,7 @@ async function doSend() {
   const targetModel = gatewayMode === "model" ? modelName : comboName;
 
   busy = true; sendBtn.disabled = true;
+  setAgentState("waiting", "Pesan terkirim · menunggu 9Router");
   input.value = ""; input.style.height = "auto";
   addMsg("user", text);
   history.push({ role: "user", content: text });
@@ -1147,8 +1222,10 @@ async function doSend() {
   msgs.appendChild(typing);
   msgs.scrollTop = msgs.scrollHeight;
 
+  let chatSucceeded = false;
   try {
     const { invoke } = window.__TAURI__.core;
+    setAgentState("generating", "AI sedang menyusun jawaban");
     const res = await invoke("gateway_chat", {
       model: targetModel,
       messages: history.slice(-20),
@@ -1160,7 +1237,8 @@ async function doSend() {
       " → " + res.model_used +
       (res.attempts.length ? " (fallback dari " + res.attempts.length + " gagal)" : ""));
     history.push({ role: "assistant", content: res.content });
-    persistMemory();
+    if (!persistMemory()) addMeta("Penyimpanan memory lokal penuh; ekspor backup atau hapus riwayat lama.", true);
+    chatSucceeded = true;
 
     // Memory rolling: kalau riwayat mulai panjang, minta model merangkum
     // bagian lama jadi satu blok ringkasan (hemat konteks model gratis)
@@ -1168,19 +1246,25 @@ async function doSend() {
       const old = history.slice(0, history.length - 12);
       const recent = history.slice(-12);
       try {
+        const memorySource = [
+          summary.trim() ? "Ringkasan lama (pertahankan fakta penting, koreksi, dan hal yang belum selesai):\n" + summary.trim() : "",
+          "Turn lama yang perlu diringkas:\n" + old.map(m => m.role + ": " + m.content).join("\n")
+        ].filter(Boolean).join("\n\n");
         const sumReq = {
           messages: [
             { role: "user", content:
-              "Rangkum percakapan berikut jadi poin-poin penting (maks 150 kata), " +
-              "fokus: keputusan, preferensi user, dan info yang masih relevan.\n\n" +
-              old.map(m => m.role + ": " + m.content).join("\n") }
+              "Perbarui memory secara kumulatif jadi maksimal 200 kata. Pertahankan fakta, " +
+              "keputusan, preferensi, koreksi terbaru, dan tugas yang belum selesai. Hapus " +
+              "fakta yang sudah dicabut pengguna. Jangan menyimpan secret, API key, OTP, atau " +
+              "mengarang detail. Keluarkan ringkasan saja.\n\n" + memorySource }
           ],
           system: "Kamu adalah memori internal Krativex. Hasilkan ringkasan saja."
         };
         const sres = await invoke("gateway_chat", { model: targetModel, ...sumReq });
         summary = sres.content.trim();
+        historyArchive.push(...old);
         history = recent;
-        persistMemory();
+        if (!persistMemory()) addMeta("Ringkasan dibuat, tetapi arsip memory tidak tersimpan karena storage penuh.", true);
       } catch (e) {
         addMeta("ringkasan memory gagal (chat tetap jalan): " + String(e).slice(0, 120), true);
       }
@@ -1189,10 +1273,19 @@ async function doSend() {
     typing.remove();
     addMsg("bot", "Gagal mendapat jawaban dari 9Router.");
     addMeta(String(err).slice(0, 400), true);
+    setAgentState("error", "Request gagal · cek pesan error", 2400);
   }
   busy = false; sendBtn.disabled = false;
+  if (chatSucceeded) {
+    if (input.value.trim()) setAgentState("composing", "Kamu sedang mengetik");
+    else setAgentState("success", "Jawaban selesai", 1400);
+  }
   input.focus();
 }
+
+input.addEventListener("input", () => {
+  if (!busy) setAgentState(input.value.trim() ? "composing" : "idle", input.value.trim() ? "Kamu sedang mengetik" : "AI siap · diam");
+});
 
 updateHeader();
 </script>
