@@ -294,6 +294,44 @@ fn routed_model_id(provider: &str, upstream_id: &str) -> String {
     format!("{provider}/{upstream_id}")
 }
 
+fn opencode_free_models() -> Result<Vec<(String, String)>, String> {
+    let catalog: serde_json::Value = serde_json::from_str(include_str!(
+        "../router9/src/web/assets/provider-registry.json"
+    ))
+    .map_err(|error| format!("Registry model 9Router rusak: {error}"))?;
+    let providers = catalog
+        .as_array()
+        .ok_or_else(|| "Registry provider 9Router bukan array".to_owned())?;
+    let provider = providers
+        .iter()
+        .find(|provider| provider.get("id").and_then(serde_json::Value::as_str) == Some("opencode"));
+    let Some(provider) = provider else {
+        return Ok(Vec::new());
+    };
+    let Some(models) = provider.get("models").and_then(serde_json::Value::as_array) else {
+        return Ok(Vec::new());
+    };
+
+    Ok(models
+        .iter()
+        .filter(|model| model.get("kind").and_then(serde_json::Value::as_str) == Some("chat"))
+        .filter_map(|model| {
+            let id = model
+                .get("upstreamModelId")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| model.get("id").and_then(serde_json::Value::as_str))?;
+            if id.is_empty() {
+                return None;
+            }
+            let name = model
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(id);
+            Some((id.to_owned(), name.to_owned()))
+        })
+        .collect())
+}
+
 /// Daftar model yang tersimpan per koneksi provider aktif melalui API 9Router.
 /// Combo bukan sumber model individual; ID upstream diprefix provider untuk routing.
 #[tauri::command]
@@ -379,6 +417,21 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         }
     }
 
+    // OpenCode Free adalah provider tanpa koneksi/key tersimpan. Sumber modelnya
+    // registry bawaan 9Router, bukan /api/providers/{connection}/models.
+    // Ini hanya katalog model; tidak menyatakan endpoint upstream sedang sehat.
+    for (upstream_id, name) in opencode_free_models()? {
+        let full_id = routed_model_id("opencode", &upstream_id);
+        if seen.insert(full_id.clone()) {
+            items.push(ModelOption {
+                id: full_id,
+                provider: "opencode".to_owned(),
+                name,
+                connected: false,
+            });
+        }
+    }
+
     // Provider terhubung dulu, lalu alfabetis.
     items.sort_by(|a, b| {
         (!a.connected, a.provider.to_lowercase(), a.id.to_lowercase()).cmp(&(
@@ -392,7 +445,7 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
 
 #[cfg(test)]
 mod model_picker_tests {
-    use super::routed_model_id;
+    use super::{opencode_free_models, routed_model_id};
 
     #[test]
     fn provider_model_route_keeps_slashes_in_upstream_id() {
@@ -400,6 +453,19 @@ mod model_picker_tests {
             routed_model_id("openrouter", "openrouter/free-tier/model"),
             "openrouter/openrouter/free-tier/model"
         );
+    }
+
+    #[test]
+    fn opencode_free_registry_models_have_exact_routed_ids() {
+        let models = opencode_free_models().expect("bundled provider registry parses");
+        assert!(!models.is_empty(), "OpenCode Free chat models must be in the picker catalog");
+        assert!(models.iter().all(|(id, _)| !id.is_empty()));
+        assert!(models.iter().any(|(id, _)| id == "muse-spark-1.3-contributor-free"));
+        assert_eq!(
+            routed_model_id("opencode", "muse-spark-1.3-contributor-free"),
+            "opencode/muse-spark-1.3-contributor-free"
+        );
+        assert!(!models.iter().any(|(id, _)| id == "jev-1.13-free"), "non-chat models must not be offered in the chat picker");
     }
 }
 
