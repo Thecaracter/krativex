@@ -232,32 +232,50 @@ pub async fn gateway_chat(
     })
 }
 
-/// Daftar nama combo yang tersedia di DB lokal (untuk dropdown UI).
+async fn fetch_router9_combos(
+    client: &reqwest::Client,
+    base: &str,
+) -> Result<Vec<serde_json::Value>, String> {
+    let response = client
+        .get(format!("{base}/api/combos"))
+        .send()
+        .await
+        .map_err(|error| format!("Gagal membaca combo dari 9Router: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!("router9 combos menjawab HTTP {}", response.status()));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|error| format!("Respons combo dari 9Router rusak: {error}"))?;
+    body.get("combos")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .ok_or_else(|| "Respons combo dari 9Router tidak memiliki combos array".to_owned())
+}
+
+/// Daftar nama combo yang tersedia dari API 9Router (untuk dropdown UI).
 #[tauri::command]
 pub async fn gateway_combos(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let path = db_path(&app)?;
-    if !path.exists() {
+    let base = gateway_base();
+    if base.is_empty() {
         return Ok(Vec::new());
     }
-    // Buka koneksi singkat di blocking thread.
-    let path2 = path.clone();
-    let names = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
-        let conn = rusqlite::Connection::open(&path2).map_err(|e| e.to_string())?;
-        let mut stmt = conn
-            .prepare("SELECT name FROM combos ORDER BY name")
-            .map_err(|e| e.to_string())?;
-        let rows = stmt
-            .query_map([], |r| r.get::<_, String>(0))
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.map_err(|e| e.to_string())?);
-        }
-        Ok(out)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    Ok(names)
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| error.to_string())?;
+    fetch_router9_combos(&client, &base)
+        .await?
+        .into_iter()
+        .map(|combo| {
+            combo
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| "Item combo dari 9Router tidak memiliki name string".to_owned())
+        })
+        .collect()
 }
 
 #[derive(serde::Serialize)]
@@ -272,7 +290,25 @@ pub struct ModelOption {
     pub connected: bool,
 }
 
+fn combo_model_option(
+    full_id: &str,
+    active_providers: &std::collections::HashSet<String>,
+) -> Option<ModelOption> {
+    let (provider, upstream_id) = full_id.split_once('/')?;
+    if upstream_id.is_empty() || !active_providers.contains(provider) {
+        return None;
+    }
+
+    Some(ModelOption {
+        id: full_id.to_owned(),
+        provider: provider.to_owned(),
+        name: upstream_id.to_owned(),
+        connected: true,
+    })
+}
+
 /// Daftar model chat yang disimpan pada koneksi provider aktif di router9.
+/// Gabungkan model tersimpan pada provider dan model yang direferensikan combo.
 /// Model ID upstream diprefix provider untuk routing; errors propagate.
 #[tauri::command]
 pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, String> {
@@ -298,10 +334,27 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
     })
     .await
     .map_err(|error| error.to_string())??;
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| e.to_string())?;
+    // Read combo members through the same 9Router API used by its dashboard.
+    let combos = fetch_router9_combos(&client, &base).await?;
+    let mut combo_models = Vec::new();
+    for combo in combos {
+        let name = combo.get("name").and_then(serde_json::Value::as_str).unwrap_or("(tanpa nama)");
+        let models = combo
+            .get("models")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("Combo {name} dari 9Router tidak memiliki models array"))?;
+        for model in models {
+            let id = model
+                .as_str()
+                .ok_or_else(|| format!("Model pada combo {name} dari 9Router bukan string"))?;
+            combo_models.push(id.to_owned());
+        }
+    }
 
     let mut items: Vec<ModelOption> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -355,6 +408,15 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         }
     }
 
+    let active_providers: HashSet<String> = active_list.into_iter().collect();
+    for full_id in combo_models {
+        if let Some(model) = combo_model_option(&full_id, &active_providers) {
+            if seen.insert(model.id.clone()) {
+                items.push(model);
+            }
+        }
+    }
+
     // Provider terhubung dulu, lalu alfabetis.
     items.sort_by(|a, b| {
         (!a.connected, a.provider.to_lowercase(), a.id.to_lowercase()).cmp(&(
@@ -364,6 +426,34 @@ pub async fn gateway_models(app: tauri::AppHandle) -> Result<Vec<ModelOption>, S
         ))
     });
     Ok(items)
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::combo_model_option;
+    use std::collections::HashSet;
+
+    #[test]
+    fn includes_combo_only_model_for_active_provider_without_changing_routed_id() {
+        let active = HashSet::from(["openrouter".to_owned()]);
+
+        let model = combo_model_option("openrouter/openrouter/free", &active)
+            .expect("combo model from active provider should be listed");
+
+        assert_eq!(model.id, "openrouter/openrouter/free");
+        assert_eq!(model.provider, "openrouter");
+        assert_eq!(model.name, "openrouter/free");
+        assert!(model.connected);
+    }
+
+    #[test]
+    fn excludes_combo_model_when_provider_is_not_active() {
+        let active = HashSet::from(["openrouter".to_owned()]);
+
+        assert!(combo_model_option("anthropic/claude-model", &active).is_none());
+        assert!(combo_model_option("openrouter/", &active).is_none());
+        assert!(combo_model_option("invalid-model-id", &active).is_none());
+    }
 }
 
 #[derive(serde::Serialize)]
