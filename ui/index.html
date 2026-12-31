@@ -515,6 +515,7 @@
   </div>
 </div>
 
+<script src="model-picker-refresh.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 
@@ -557,6 +558,13 @@ let combos = [];
 let models = [];
 let modelsError = "";
 let pickerTab = gatewayMode;
+const modelPickerRefresh = window.ModelPickerRefresh.createModelPickerRefreshController({
+  document,
+  isOpen: () => $("#comboSheet").classList.contains("open"),
+  isModelTab: () => pickerTab === "model",
+  refresh: () => refreshGateway(1, true),
+  render: () => renderPicker(),
+});
 
 function welcomeHtml() {
   return `
@@ -841,6 +849,7 @@ function openMenu() {
   $("#settings").classList.add("open");
 }
 function closeSheets() {
+  modelPickerRefresh.stop();
   $("#settings").classList.remove("open");
   $("#comboSheet").classList.remove("open");
 }
@@ -861,6 +870,7 @@ $("#comboChip").onclick = async () => {
   $("#pickerSearch").value = "";
   renderPicker();
   $("#comboSheet").classList.add("open");
+  if (pickerTab === "model") modelPickerRefresh.start();
 };
 
 function renderPicker() {
@@ -969,14 +979,16 @@ function renderPickerList() {
   });
 }
 
-$("#tabCombo").onclick = () => { pickerTab = "combo"; renderPicker(); };
+$("#tabCombo").onclick = () => {
+  modelPickerRefresh.stop();
+  pickerTab = "combo";
+  renderPicker();
+};
 $("#tabModel").onclick = async () => {
   pickerTab = "model";
+  modelPickerRefresh.start();
+  await refreshGateway(gatewayUp ? 1 : 2, true);
   renderPicker();
-  if (!models.length && !modelsError) {
-    await refreshGateway(gatewayUp ? 1 : 2, true);
-    renderPicker();
-  }
 };
 $("#pickerSearch").addEventListener("input", renderPickerList);
 

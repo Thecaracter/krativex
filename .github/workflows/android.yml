@@ -25,6 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test otomatisasi refresh model picker
+        run: node --test scripts/model-picker-refresh.test.cjs
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
