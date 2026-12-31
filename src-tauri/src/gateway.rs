@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 static GATEWAY_PORT: AtomicU16 = AtomicU16::new(0);
 static GATEWAY_UP: AtomicBool = AtomicBool::new(false);
+static CHAT_CANCEL_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN_TX: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 
 pub fn gateway_base() -> String {
@@ -173,6 +174,7 @@ pub async fn gateway_chat(
     messages: Vec<crate::ChatMessage>,
     system: Option<String>,
 ) -> Result<crate::ChatResult, String> {
+    CHAT_CANCEL_REQUESTED.store(false, Ordering::Release);
     let base = gateway_base();
     if base.is_empty() {
         return Err("Gateway belum jalan".into());
@@ -200,15 +202,21 @@ pub async fn gateway_chat(
         .build()
         .map_err(|e| e.to_string())?;
 
-    let resp = client
-        .post(format!("{}/v1/chat/completions", base))
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("gateway tidak merespons: {}", e))?;
-
-    let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let request = async {
+        let response = client
+            .post(format!("{}/v1/chat/completions", base))
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("gateway tidak merespons: {}", e))?;
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        Ok::<_, String>((status, text))
+    };
+    let (status, text) = tokio::select! {
+        response = request => response?,
+        _ = wait_for_chat_cancel() => return Err("Request dibatalkan.".into()),
+    };
     if !status.is_success() {
         return Err(friendly_gateway_error(status.as_u16(), &text, &model));
     }
@@ -230,6 +238,17 @@ pub async fn gateway_chat(
         model_used: json["model"].as_str().unwrap_or(model.as_str()).to_string(),
         attempts: Vec::new(),
     })
+}
+
+async fn wait_for_chat_cancel() {
+    while !CHAT_CANCEL_REQUESTED.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+#[tauri::command]
+pub fn gateway_chat_cancel() {
+    CHAT_CANCEL_REQUESTED.store(true, Ordering::Release);
 }
 
 async fn fetch_router9_combos(

@@ -9,9 +9,10 @@ use futures_util::StreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[cfg(target_os = "android")]
 use tauri_plugin_android_installer::{AndroidInstallerExt, InstallRequest};
@@ -20,6 +21,9 @@ const REPO: &str = "Thecaracter/krativex";
 const APK_ASSET: &str = "app-universal-release.apk";
 const SHA_ASSET: &str = "app-universal-release.apk.sha256";
 const UPDATE_FILE: &str = "krativex-update.apk";
+const MAX_APK_SIZE: u64 = 256 * 1024 * 1024;
+static UPDATE_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static UPDATE_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Serialize)]
 pub struct UpdateInfo {
@@ -67,6 +71,18 @@ fn hex(bytes: &[u8]) -> String {
         out.push_str(&format!("{:02x}", b));
     }
     out
+}
+
+fn expected_checksum(text: &str) -> Result<String, String> {
+    let expected = text
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("format checksum rilis tidak valid".into());
+    }
+    Ok(expected)
 }
 
 /// Update hanya boleh diunduh dari rilis repo Krativex (cegah command dipakai buat URL lain).
@@ -149,9 +165,27 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateInfo, String> {
     let sha_url = format!("{}/{}", base, SHA_ASSET);
 
     let available = is_newer(&latest, &current);
+    let size = if available {
+        match reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .build()
+        {
+            Ok(asset_client) => asset_client
+                .head(&url)
+                .header("User-Agent", "Krativex-Updater")
+                .send()
+                .await
+                .ok()
+                .and_then(|response| response.content_length())
+                .unwrap_or(0),
+            Err(_) => 0,
+        }
+    } else {
+        0
+    };
     eprintln!(
-        "[krativex-update] check current={} latest={} available={}",
-        current, latest, available
+        "[krativex-update] check current={} latest={} available={} size={}",
+        current, latest, available, size
     );
 
     Ok(UpdateInfo {
@@ -159,7 +193,7 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateInfo, String> {
         current,
         latest,
         notes: String::new(),
-        size: 0,
+        size,
         url,
         sha_url,
     })
@@ -169,6 +203,29 @@ pub async fn update_check(app: AppHandle) -> Result<UpdateInfo, String> {
 /// Mengirim event `update-progress` { done, total } ke UI.
 #[tauri::command]
 pub async fn update_download(
+    app: AppHandle,
+    url: String,
+    sha_url: String,
+) -> Result<String, String> {
+    if UPDATE_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+        return Err("Download update sedang berjalan.".into());
+    }
+    UPDATE_CANCELLED.store(false, Ordering::Release);
+    let result = tokio::select! {
+        result = update_download_inner(app.clone(), url, sha_url) => result,
+        _ = wait_for_update_cancel() => Err("Download update dibatalkan.".into()),
+    };
+    if result.is_err() {
+        if let Ok(dir) = app.path().app_cache_dir() {
+            let _ = tokio::fs::remove_file(dir.join(format!("{}.part", UPDATE_FILE))).await;
+            let _ = tokio::fs::remove_file(dir.join(UPDATE_FILE)).await;
+        }
+    }
+    UPDATE_IN_PROGRESS.store(false, Ordering::Release);
+    result
+}
+
+async fn update_download_inner(
     app: AppHandle,
     url: String,
     sha_url: String,
@@ -193,14 +250,7 @@ pub async fn update_download(
         .text()
         .await
         .map_err(|e| format!("gagal baca checksum update: {}", e))?;
-    let expected = sha_text
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if expected.len() != 64 || !expected.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err("format checksum rilis tidak valid".into());
-    }
+    let expected = expected_checksum(&sha_text)?;
 
     // 2) Stream APK ke file .part di app cache dir.
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
@@ -209,6 +259,10 @@ pub async fn update_download(
         .map_err(|e| e.to_string())?;
     let part: PathBuf = dir.join(format!("{}.part", UPDATE_FILE));
     let final_path: PathBuf = dir.join(UPDATE_FILE);
+    // There is only one updater-owned APK. Remove stale artifacts before starting a
+    // new transfer; application data and user downloads are outside this directory.
+    let _ = tokio::fs::remove_file(&part).await;
+    let _ = tokio::fs::remove_file(&final_path).await;
 
     let resp = client
         .get(apk_url)
@@ -220,6 +274,9 @@ pub async fn update_download(
         return Err(format!("download APK gagal: HTTP {}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
+    if total > MAX_APK_SIZE {
+        return Err(format!("Ukuran APK update melebihi batas aman {} MB.", MAX_APK_SIZE / 1024 / 1024));
+    }
 
     let mut file = tokio::fs::File::create(&part)
         .await
@@ -237,12 +294,31 @@ pub async fn update_download(
         eprintln!("gagal kirim event progress: {}", e);
     }
 
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::select! {
+            chunk = stream.next() => chunk,
+            _ = wait_for_update_cancel() => {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err("Download update dibatalkan.".into());
+            }
+        };
+        let Some(chunk) = next else { break; };
+        if UPDATE_CANCELLED.load(Ordering::Acquire) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err("Download update dibatalkan.".into());
+        }
         let bytes = chunk.map_err(|e| format!("download update terputus: {}", e))?;
         file.write_all(&bytes)
             .await
             .map_err(|e| e.to_string())?;
         done += bytes.len() as u64;
+        if done > MAX_APK_SIZE {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(format!("Ukuran APK update melebihi batas aman {} MB.", MAX_APK_SIZE / 1024 / 1024));
+        }
         if done - last_emit >= 256 * 1024 {
             last_emit = done;
             if let Err(e) = app.emit("update-progress", Progress { done, total }) {
@@ -252,15 +328,29 @@ pub async fn update_download(
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
+    if UPDATE_CANCELLED.load(Ordering::Acquire) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err("Download update dibatalkan.".into());
+    }
     if let Err(e) = app.emit("update-progress", Progress { done, total }) {
         eprintln!("gagal kirim event progress: {}", e);
     }
 
     // 3) Verifikasi SHA-256 sebelum file boleh dipakai.
-    let data = tokio::fs::read(&part).await.map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
-    hasher.update(&data);
+    let mut verify_file = tokio::fs::File::open(&part).await.map_err(|e| e.to_string())?;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = verify_file.read(&mut buffer).await.map_err(|e| e.to_string())?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    drop(verify_file);
     let got = hex(&hasher.finalize());
+    if UPDATE_CANCELLED.load(Ordering::Acquire) {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err("Download update dibatalkan.".into());
+    }
     if got != expected {
         let _ = tokio::fs::remove_file(&part).await;
         eprintln!("[krativex-update] checksum tidak cocok: dapat {} harus {}", got, expected);
@@ -276,6 +366,38 @@ pub async fn update_download(
         .await
         .map_err(|e| e.to_string())?;
     Ok(final_path.to_string_lossy().to_string())
+}
+
+async fn wait_for_update_cancel() {
+    while !UPDATE_CANCELLED.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Batalkan download aktif. Penghapusan file parsial dilakukan oleh command download
+/// sebelum ia mengembalikan error, supaya tidak ada file APK setengah jadi tertinggal.
+#[tauri::command]
+pub fn update_cancel() -> Result<(), String> {
+    if !UPDATE_IN_PROGRESS.load(Ordering::Acquire) {
+        return Err("Tidak ada download update yang sedang berjalan.".into());
+    }
+    UPDATE_CANCELLED.store(true, Ordering::Release);
+    Ok(())
+}
+
+/// Hapus hanya file updater yang dikelola aplikasi. Dipanggil saat startup berikutnya,
+/// setelah pengguna kembali dari installer (baik selesai maupun dibatalkan).
+#[tauri::command]
+pub async fn update_cleanup(app: AppHandle) -> Result<(), String> {
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?;
+    for name in [UPDATE_FILE, "krativex-update.apk.part"] {
+        match tokio::fs::remove_file(dir.join(name)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("gagal membersihkan file update sementara: {error}")),
+        }
+    }
+    Ok(())
 }
 
 /// Buka installer Android untuk APK yang sudah diunduh & diverifikasi.
@@ -379,5 +501,14 @@ mod tests {
             "https://github.com/someoneelse/repo/releases/download/v1/app.apk"
         )
         .is_err());
+    }
+
+    #[test]
+    fn checksum_sidecar_parsing_is_strict() {
+        let hash = "0123456789abcdef".repeat(4);
+        assert_eq!(expected_checksum(&format!("{hash}  app.apk\n")).unwrap(), hash);
+        assert!(expected_checksum("not-a-checksum app.apk").is_err());
+        assert!(expected_checksum(&"a".repeat(63)).is_err());
+        assert!(expected_checksum(&"g".repeat(64)).is_err());
     }
 }

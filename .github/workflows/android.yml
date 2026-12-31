@@ -28,6 +28,9 @@ jobs:
       - name: Test otomatisasi refresh model picker
         run: node --test scripts/model-picker-refresh.test.cjs
 
+      - name: Test state companion 3D dan reduced-motion
+        run: node --test scripts/companion-3d.test.cjs
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
 
@@ -952,6 +955,9 @@ jobs:
           logcat = Path("shots/logcat.txt").read_text(encoding="utf-8", errors="replace")
           assert "agent-state=idle label=AI siap · diam" in logcat, (
               "State idle karakter AI tidak dipancarkan ke log aplikasi saat boot"
+          )
+          assert ("companion-3d-renderer=webgl" in logcat or "companion-3d-renderer=fallback" in logcat), (
+              "Companion tidak melaporkan renderer WebGL atau fallback CSS di emulator"
           )
           assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
               "Sheet picker Combo/Model tidak terbuka dengan dua tab"

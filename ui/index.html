@@ -98,6 +98,11 @@
     padding: 8px 14px; font-size: 12.5px; font-weight: 700; flex-shrink: 0;
   }
   #updateGo:disabled { opacity: 0.6; }
+  #updateCancel {
+    display: none; background: transparent; color: #ffd9b8; border: 1px solid #806044;
+    border-radius: 10px; padding: 8px 11px; font-size: 12px; font-weight: 650; flex-shrink: 0;
+  }
+  #updateBar.downloading #updateCancel { display: block; }
 
   /* ── Chat area ─────────────────────────────────────── */
   #msgs {
@@ -174,7 +179,7 @@
   .typing span:nth-child(3) { animation-delay: 0.36s; }
   @keyframes blink { 0%, 80%, 100% { opacity: 0.2; transform: scale(0.85); } 40% { opacity: 1; transform: scale(1); } }
 
-  /* Tiny CSS 3D companion. No remote model/runtime; state is driven by chat events. */
+  /* Procedural WebGL companion; CSS avatar remains the accessible fallback. */
   .agent-presence {
     min-height: 42px; display: flex; align-items: center; gap: 10px;
     padding: 3px 14px 6px; color: var(--dim); font-size: 11px; flex-shrink: 0;
@@ -183,6 +188,9 @@
     position: relative; width: 34px; height: 34px; flex: 0 0 34px;
     perspective: 90px; display: grid; place-items: center;
   }
+  #agentCanvas { display: none; width: 38px; height: 38px; }
+  .agent-presence.has-webgl #agentCanvas { display: block; }
+  .agent-presence.has-webgl .agent-orbit, .agent-presence.has-webgl .agent-core { display: none; }
   .agent-core {
     position: relative; width: 23px; height: 23px; border-radius: 8px;
     transform: rotateX(-12deg) rotateY(-22deg); transform-style: preserve-3d;
@@ -201,6 +209,11 @@
     border-radius: 50%; transform: rotate(-28deg); opacity: .65;
   }
   .agent-state { font-weight: 600; letter-spacing: .1px; }
+  #cancelChat {
+    display: none; margin-left: auto; border: 1px solid var(--line); border-radius: 9px;
+    background: var(--surface); color: var(--dim); padding: 6px 10px; font: inherit;
+  }
+  .agent-presence.is-busy #cancelChat { display: block; }
   .agent-presence[data-state="idle"] .agent-orbit { opacity: .24; }
   .agent-presence[data-state="composing"] .agent-core { transform: rotateX(-12deg) rotateY(-22deg) translateY(-2px) rotateZ(-5deg); }
   .agent-presence[data-state="waiting"] .agent-orbit { animation: agentOrbit 1.4s ease-in-out infinite; }
@@ -399,14 +412,16 @@
 
 <div id="updateBar">
   <span id="updateText">Update tersedia</span>
+  <button id="updateCancel" type="button">Batal</button>
   <button id="updateGo">Update</button>
 </div>
 
 <div id="msgs"></div>
 
 <div id="agentPresence" class="agent-presence" data-state="idle" role="status" aria-live="polite" aria-atomic="true">
-  <span class="agent-avatar" aria-hidden="true"><span class="agent-orbit"></span><span class="agent-core"></span></span>
+  <span class="agent-avatar" aria-hidden="true"><canvas id="agentCanvas" width="96" height="96"></canvas><span class="agent-orbit"></span><span class="agent-core"></span></span>
   <span class="agent-state" id="agentStateText">AI siap · diam</span>
+  <button id="cancelChat" type="button" aria-label="Batalkan request AI">Stop</button>
 </div>
 
 <footer>
@@ -516,6 +531,7 @@
 </div>
 
 <script src="model-picker-refresh.js"></script>
+<script src="companion-3d.js"></script>
 <script>
 const $ = (s) => document.querySelector(s);
 
@@ -672,6 +688,7 @@ async function refreshGateway(retries, refreshModels = true) {
 let updateData = null;
 let currentVersion = "";
 let unlistenProgress = null;
+let updateDownloadActive = false;
 
 function setUpdateInfo(text) { $("#updateInfo").textContent = text; }
 
@@ -717,6 +734,8 @@ async function installUpdate() {
   const btn = $("#updateGo");
   if (btn.disabled) return;
   btn.disabled = true;
+  updateDownloadActive = true;
+  $("#updateBar").classList.add("downloading");
   btn.textContent = "Menyiapkan…";
   klog("installUpdate mulai v" + updateData.latest);
   const releaseProgress = () => {
@@ -749,6 +768,9 @@ async function installUpdate() {
       url: updateData.url,
       shaUrl: updateData.sha_url
     });
+    updateDownloadActive = false;
+    $("#updateBar").classList.remove("downloading");
+    $("#updateCancel").disabled = false;
     releaseProgress();
     btn.textContent = "Install…";
     await invoke("update_install", { path });
@@ -757,6 +779,9 @@ async function installUpdate() {
     btn.textContent = "Update";
     btn.disabled = false;
   } catch (e) {
+    updateDownloadActive = false;
+    $("#updateBar").classList.remove("downloading");
+    $("#updateCancel").disabled = false;
     releaseProgress();
     const msg = String(e).slice(0, 200);
     setUpdateInfo("update gagal: " + msg);
@@ -767,6 +792,19 @@ async function installUpdate() {
     btn.disabled = false;
   }
 }
+
+$("#updateCancel").onclick = async () => {
+  if (!updateDownloadActive) return;
+  $("#updateCancel").disabled = true;
+  $("#updateText").textContent = "Membatalkan download…";
+  try {
+    await window.__TAURI__.core.invoke("update_cancel");
+  } catch (e) {
+    $("#updateText").textContent = "Gagal membatalkan: " + String(e).slice(0, 120);
+    $("#updateCancel").disabled = false;
+  }
+};
+window.__TAURI__?.core?.invoke("update_cleanup").catch((e) => klog("update cleanup gagal: " + String(e).slice(0, 120)));
 
 $("#updateGo").onclick = installUpdate;
 $("#checkUpdate").onclick = () => checkUpdate(true);
@@ -1170,12 +1208,15 @@ input.addEventListener("keydown", (e) => {
 sendBtn.onclick = doSend;
 
 let busy = false;
+let chatCancelRequested = false;
 let agentStateTimer = 0;
 function setAgentState(state, label, returnToIdleMs = 0) {
   const presence = $("#agentPresence");
   if (!presence) return;
   clearTimeout(agentStateTimer);
   presence.dataset.state = state;
+  presence.classList.toggle("is-busy", state === "waiting" || state === "generating");
+  window.KrativexCompanion3D?.setState(state);
   $("#agentStateText").textContent = label;
   klog("agent-state=" + state + " label=" + label);
   if (returnToIdleMs > 0) {
@@ -1184,7 +1225,11 @@ function setAgentState(state, label, returnToIdleMs = 0) {
     }, returnToIdleMs);
   }
 }
+window.addEventListener("krativex-companion-renderer", (event) => {
+  klog("companion-3d-renderer=" + event.detail);
+});
 setAgentState("idle", "AI siap · diam");
+window.KrativexCompanion3D?.mount($("#agentCanvas"), () => $("#agentPresence")?.dataset.state || "idle");
 document.addEventListener("visibilitychange", () => {
   $("#agentPresence")?.classList.toggle("is-paused", document.hidden);
 });
@@ -1225,6 +1270,7 @@ async function doSend() {
   const targetModel = gatewayMode === "model" ? modelName : comboName;
 
   busy = true; sendBtn.disabled = true;
+  chatCancelRequested = false;
   setAgentState("waiting", "Pesan terkirim · menunggu 9Router");
   input.value = ""; input.style.height = "auto";
   addMsg("user", text);
@@ -1285,9 +1331,14 @@ async function doSend() {
     }
   } catch (err) {
     typing.remove();
-    addMsg("bot", "Gagal mendapat jawaban dari 9Router.");
-    addMeta(String(err).slice(0, 400), true);
-    setAgentState("error", "Request gagal · cek pesan error", 2400);
+    if (chatCancelRequested) {
+      addMsg("bot", "Request dibatalkan.");
+      setAgentState("cancelled", "Request dibatalkan", 1200);
+    } else {
+      addMsg("bot", "Gagal mendapat jawaban dari 9Router.");
+      addMeta(String(err).slice(0, 400), true);
+      setAgentState("error", "Request gagal · cek pesan error", 2400);
+    }
   }
   busy = false; sendBtn.disabled = false;
   if (chatSucceeded) {
@@ -1300,6 +1351,19 @@ async function doSend() {
 input.addEventListener("input", () => {
   if (!busy) setAgentState(input.value.trim() ? "composing" : "idle", input.value.trim() ? "Kamu sedang mengetik" : "AI siap · diam");
 });
+
+$("#cancelChat").onclick = async () => {
+  if (!busy || chatCancelRequested) return;
+  chatCancelRequested = true;
+  setAgentState("cancelled", "Membatalkan request…");
+  try {
+    await window.__TAURI__.core.invoke("gateway_chat_cancel");
+  } catch (error) {
+    chatCancelRequested = false;
+    setAgentState("error", "Gagal membatalkan · cek pesan error");
+    addMeta(String(error).slice(0, 240), true);
+  }
+};
 
 updateHeader();
 </script>
