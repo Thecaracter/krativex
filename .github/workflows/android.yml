@@ -138,8 +138,13 @@ jobs:
           chat_req "opencode/muse-spark-1.3-contributor-free" "chat-opencode-free-picker-id-ok"
           api GET /api/providers/ci-mock-openai/models '' provider-models-empty
           api POST /api/providers/ci-mock-openai/models '{"id":"mock-model","name":"Mock Model"}' add-provider-model
+          api POST /api/providers/ci-mock-openai/models '{"id":"mock-model-2","name":"Mock Model 2"}' add-provider-model-2
+          api POST /api/providers/ci-mock-openai/models '{"id":"vendor/custom-model-v3","name":"Vendor Custom Model V3"}' add-provider-model-slash
           api GET /api/providers/ci-mock-openai/models '' provider-models-active
+          api GET /api/models '' router9-all-models
           chat_req "openai/mock-model" "chat-picker-id-ok"
+          chat_req "openai/mock-model-2" "chat-picker-id-2-ok"
+          chat_req "openai/vendor/custom-model-v3" "chat-picker-id-slash-ok"
           chat_req "openai/gpt-4o-unlisted" "chat-unlisted-id-negative"
           echo "=== 3c) PROVIDER NONAKTIF: model tersimpan tetapi tidak bisa diroute ==="
           curl -fsS -b "$ROOT/cookies.txt" -H "Content-Type: application/json" \
@@ -294,9 +299,19 @@ jobs:
           assert status("provider-models-empty") == 200 and js("provider-models-empty") == {"models": []}, js("provider-models-empty")
           assert status("add-provider-model") == 200 and js("add-provider-model").get("success") is True, js("add-provider-model")
           active_models = js("provider-models-active")
-          assert active_models.get("models") == [{"id": "mock-model", "name": "Mock Model"}], active_models
+          assert active_models.get("models") == [
+              {"id": "mock-model", "name": "Mock Model"},
+              {"id": "mock-model-2", "name": "Mock Model 2"},
+              {"id": "vendor/custom-model-v3", "name": "Vendor Custom Model V3"},
+          ], active_models
+          assert status("add-provider-model-2") == 200 and js("add-provider-model-2").get("success") is True, js("add-provider-model-2")
+          assert status("add-provider-model-slash") == 200 and js("add-provider-model-slash").get("success") is True, js("add-provider-model-slash")
           assert status("chat-picker-id-ok") == 200, body("chat-picker-id-ok")
           assert js("chat-picker-id-ok")["choices"][0]["message"]["content"] == "mock-ok: mock-model", js("chat-picker-id-ok")
+          assert status("chat-picker-id-2-ok") == 200, body("chat-picker-id-2-ok")
+          assert js("chat-picker-id-2-ok")["choices"][0]["message"]["content"] == "mock-ok: mock-model-2", js("chat-picker-id-2-ok")
+          assert status("chat-picker-id-slash-ok") == 200, body("chat-picker-id-slash-ok")
+          assert js("chat-picker-id-slash-ok")["choices"][0]["message"]["content"] == "mock-ok: vendor/custom-model-v3", js("chat-picker-id-slash-ok")
           assert status("chat-unlisted-id-negative") == 502, body("chat-unlisted-id-negative")
           assert "no upstream accounts available" in body("chat-unlisted-id-negative").lower(), body("chat-unlisted-id-negative")
           assert js("provider-inactive").get("success") is True, js("provider-inactive")
@@ -306,7 +321,9 @@ jobs:
           assert "no upstream accounts available" in body("chat-inactive-provider-negative").lower(), body("chat-inactive-provider-negative")
           all_hits = [json.loads(line) for line in (root / "mock-chat-requests.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
           before_import_hits = [h for h in all_hits if h["authorization"] == "Bearer sk-ci-mock"]
-          assert [h["model"] for h in before_import_hits] == ["mock-model"] * 3, before_import_hits
+          assert [h["model"] for h in before_import_hits] == [
+              "mock-model", "mock-model", "mock-model", "mock-model-2", "vendor/custom-model-v3"
+          ], before_import_hits
           assert all(h["path"] == "/v1/chat/completions" for h in before_import_hits), before_import_hits
           print("PICKER_MODEL_ROUTING_OK:", [(h["model"], h["path"]) for h in before_import_hits])
 
@@ -321,6 +338,22 @@ jobs:
           assert isinstance(usage, dict), usage
           providers = js("providers")
           assert any(c.get("provider") == "openai" for c in providers.get("connections", [])), providers
+          # The actual 9Router inventory endpoint must expose its catalog/active
+          # provider/combo entries. This inventory is not an upstream health check.
+          router9_models = js("router9-all-models")
+          assert router9_models.get("object") == "list" and isinstance(router9_models.get("data"), list), router9_models
+          assert len(router9_models["data"]) >= 50, len(router9_models["data"])
+          assert all(
+              isinstance(model.get("id"), str) and model["id"]
+              and isinstance(model.get("kind"), str) and model["kind"]
+              for model in router9_models["data"]
+          ), router9_models
+          router9_model_ids = {model.get("id") for model in router9_models["data"]}
+          expected_router9_ids = {"openai/gpt-4o", "openai/auto", "opencode/muse-spark-1.3-contributor-free", "capek"}
+          assert expected_router9_ids.issubset(router9_model_ids), {
+              "missing": sorted(expected_router9_ids - router9_model_ids),
+              "returned_count": len(router9_models["data"]),
+          }
 
           # 4b) import backup JSON 9Router: provider/combo/key/settings diganti, lalu dipakai chat
           rep = js("import-backup")
