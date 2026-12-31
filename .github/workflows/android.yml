@@ -928,9 +928,9 @@ jobs:
           picker_combo_xml = Path("shots/ui-picker-combo.xml").read_text(encoding="utf-8", errors="replace")
           picker_model_xml = Path("shots/ui-picker-model.xml").read_text(encoding="utf-8", errors="replace")
           selected_xml = Path("shots/ui-model-selected.xml").read_text(encoding="utf-8", errors="replace")
-          home_xml = Path("shots/ui-home.xml").read_text(encoding="utf-8", errors="replace")
-          assert "AI siap" in home_xml and "diam" in home_xml, (
-              "Karakter/status 3D tidak menampilkan state idle yang bisa diakses"
+          logcat = Path("shots/logcat.txt").read_text(encoding="utf-8", errors="replace")
+          assert "agent-state=idle label=AI siap · diam" in logcat, (
+              "State idle karakter AI tidak dipancarkan ke log aplikasi saat boot"
           )
           assert "Pilih combo" in picker_combo_xml and "Combo" in picker_combo_xml and "Model" in picker_combo_xml, (
               "Sheet picker Combo/Model tidak terbuka dengan dua tab"

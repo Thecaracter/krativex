@@ -1165,12 +1165,14 @@ function setAgentState(state, label, returnToIdleMs = 0) {
   clearTimeout(agentStateTimer);
   presence.dataset.state = state;
   $("#agentStateText").textContent = label;
+  klog("agent-state=" + state + " label=" + label);
   if (returnToIdleMs > 0) {
     agentStateTimer = setTimeout(() => {
       if (!busy && !input.value.trim()) setAgentState("idle", "AI siap · diam");
     }, returnToIdleMs);
   }
 }
+setAgentState("idle", "AI siap · diam");
 document.addEventListener("visibilitychange", () => {
   $("#agentPresence")?.classList.toggle("is-paused", document.hidden);
 });
