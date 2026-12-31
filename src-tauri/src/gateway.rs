@@ -304,7 +304,10 @@ fn opencode_free_models() -> Result<Vec<(String, String)>, String> {
         .ok_or_else(|| "Registry provider 9Router bukan array".to_owned())?;
     let provider = providers
         .iter()
-        .find(|provider| provider.get("id").and_then(serde_json::Value::as_str) == Some("opencode"));
+        .find(|provider| {
+            provider.get("id").and_then(serde_json::Value::as_str) == Some("opencode")
+                && provider.get("category").and_then(serde_json::Value::as_str) == Some("free")
+        });
     let Some(provider) = provider else {
         return Ok(Vec::new());
     };
