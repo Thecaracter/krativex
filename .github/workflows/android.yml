@@ -446,6 +446,11 @@ jobs:
             build-essential curl file libayatana-appindicator3-dev libssl-dev \
             librsvg2-dev libwebkit2gtk-4.1-dev libxdo-dev wget
 
+      - name: Generate Tauri icons required by application context
+        run: |
+          npm install -g @tauri-apps/cli@latest
+          tauri icon app-icon.png
+
       - name: Unit test aplikasi (termasuk parser/checksum updater)
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
@@ -764,7 +769,8 @@ jobs:
           contains = len(sys.argv) > 2 and sys.argv[2] == "contains"
           nodes = [n for n in root.iter("node")
                    if n.get("clickable") == "true"
-                   and (label in n.get("text", "") if contains else n.get("text") == label)]
+                   and (label in (n.get("text", "") + " " + n.get("content-desc", ""))
+                        if contains else label in (n.get("text", ""), n.get("content-desc", "")))]
           # Utamakan class Button, tapi terima View (mis. tab dengan role=tab di WebView).
           nodes.sort(key=lambda n: 0 if n.get("class") == "android.widget.Button" else 1)
           for node in nodes:
