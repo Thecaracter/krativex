@@ -16,7 +16,7 @@
     --line-2: #303545;
     --text: #f1f3f8;
     --dim: #8b92a5;
-    --muted: #5f6678;
+    --muted: #7b8395;
     --accent: #ff6a3d;
     --accent-2: #ff9a62;
     --ok: #3ddc97;
@@ -33,6 +33,9 @@
   }
   button { font-family: inherit; cursor: pointer; }
   button:disabled { cursor: default; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent-2); outline-offset: 2px;
+  }
 
   /* ── Header ─────────────────────────────────────────── */
   header {
@@ -58,7 +61,7 @@
   header .spacer { flex: 1; min-width: 4px; }
   .combo-chip {
     display: flex; align-items: center; gap: 5px;
-    max-width: 112px; padding: 6px 8px 6px 9px;
+    min-height: 44px; max-width: 112px; padding: 6px 8px 6px 9px;
     background: var(--surface); border: 1px solid var(--line);
     border-radius: 999px; color: var(--text); font-size: 11.5px; font-weight: 600;
     flex-shrink: 1; min-width: 0;
@@ -73,12 +76,12 @@
     background: linear-gradient(180deg, var(--surface-2), var(--surface));
     border: 1px solid var(--line-2); color: var(--text);
     border-radius: 11px; padding: 7px 8px; font-size: 11.5px; font-weight: 600;
-    flex-shrink: 0; white-space: nowrap;
+    min-height: 44px; flex-shrink: 0; white-space: nowrap;
   }
   .btn-9r:active { border-color: var(--accent); }
   .btn-9r svg { color: var(--accent); }
   .icon-btn {
-    width: 36px; height: 36px; border-radius: 10px;
+    width: 44px; height: 44px; border-radius: 12px;
     background: transparent; border: none; color: var(--dim);
     display: flex; align-items: center; justify-content: center; flex-shrink: 0;
   }
@@ -95,11 +98,11 @@
   #updateGo {
     background: linear-gradient(140deg, var(--accent), #e14b21);
     color: #fff; border: 0; border-radius: 10px;
-    padding: 8px 14px; font-size: 12.5px; font-weight: 700; flex-shrink: 0;
+    min-height: 44px; padding: 8px 14px; font-size: 12.5px; font-weight: 700; flex-shrink: 0;
   }
   #updateGo:disabled { opacity: 0.6; }
   #updateCancel {
-    display: none; background: transparent; color: #ffd9b8; border: 1px solid #806044;
+    display: none; min-height: 44px; background: transparent; color: #ffd9b8; border: 1px solid #806044;
     border-radius: 10px; padding: 8px 11px; font-size: 12px; font-weight: 650; flex-shrink: 0;
   }
   #updateBar.downloading #updateCancel { display: block; }
@@ -114,19 +117,47 @@
 
   .welcome { margin: auto; width: 100%; max-width: 330px; text-align: center; padding: 10px 2px; }
   .hero-glow {
-    width: 74px; height: 74px; border-radius: 24px; margin: 0 auto 18px;
+    position: relative; width: 132px; height: 132px; border-radius: 36px; margin: 0 auto 18px;
     background:
       radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.22), transparent 45%),
       linear-gradient(145deg, #ff7a45, #d63c17);
-    box-shadow: 0 18px 50px rgba(255, 106, 61, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+    box-shadow: 0 18px 50px rgba(255, 106, 61, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.25);
     display: flex; align-items: center; justify-content: center;
-    font-weight: 800; font-size: 30px; color: #fff;
+    color: #fff; overflow: hidden;
   }
+  #heroCanvas { display: none; width: 124px; height: 124px; }
+  .hero-glow.has-webgl #heroCanvas { display: block; }
+  .hero-fallback { position: relative; width: 84px; height: 88px; }
+  .hero-fallback .body {
+    position: absolute; left: 22px; bottom: 0; width: 40px; height: 48px;
+    border-radius: 15px 15px 12px 12px; background: linear-gradient(145deg,#ffb074,#e34b24 65%,#9e2e1c);
+    box-shadow: inset 0 2px 0 rgba(255,255,255,.28), 0 6px 0 #9e2e1c;
+  }
+  .hero-fallback .head {
+    position: absolute; z-index: 1; left: 13px; top: 11px; width: 58px; height: 48px;
+    border-radius: 20px 20px 17px 17px; background: linear-gradient(145deg,#ffd0a0,#ff713e 62%,#be381e);
+    border: 1px solid rgba(255,238,218,.7); box-shadow: inset 0 2px 0 rgba(255,255,255,.32);
+  }
+  .hero-fallback .head::before {
+    content: ""; position: absolute; left: 9px; right: 9px; top: 14px; height: 22px;
+    border-radius: 10px; background: #25202a;
+  }
+  .hero-fallback .head::after {
+    content: ""; position: absolute; left: 18px; top: 22px; width: 5px; height: 7px;
+    border-radius: 4px; background: #bfeaff; box-shadow: 17px 0 #bfeaff;
+  }
+  .hero-fallback .ear {
+    position: absolute; z-index: 0; top: 2px; width: 17px; height: 23px;
+    border-radius: 9px 9px 6px 6px; background: #ff8a50; border: 1px solid rgba(255,238,218,.7);
+  }
+  .hero-fallback .ear.left { left: 15px; transform: rotate(-18deg); }
+  .hero-fallback .ear.right { right: 15px; transform: rotate(18deg); }
+  .hero-glow.has-webgl .hero-fallback { display: none; }
   .welcome h2 { font-size: 23px; font-weight: 800; letter-spacing: -0.3px; }
   .welcome p { color: var(--dim); font-size: 13.5px; line-height: 1.55; margin-top: 8px; }
   .hero-actions { display: flex; gap: 9px; margin-top: 20px; justify-content: center; }
   .btn-primary, .btn-ghost {
-    border-radius: 13px; padding: 11px 16px; font-size: 13px; font-weight: 600;
+    min-height: 44px; border-radius: 13px; padding: 11px 16px; font-size: 13px; font-weight: 600;
     display: inline-flex; align-items: center; gap: 6px; justify-content: center;
   }
   .btn-primary {
@@ -181,16 +212,16 @@
 
   /* Procedural WebGL companion; CSS avatar remains the accessible fallback. */
   .agent-presence {
-    min-height: 42px; display: flex; align-items: center; gap: 10px;
+    min-height: 66px; display: flex; align-items: center; gap: 10px;
     padding: 3px 14px 6px; color: var(--dim); font-size: 11px; flex-shrink: 0;
   }
   .agent-avatar {
-    position: relative; width: 34px; height: 34px; flex: 0 0 34px;
+    position: relative; width: 58px; height: 58px; flex: 0 0 58px;
     perspective: 90px; display: grid; place-items: center;
   }
-  #agentCanvas { display: none; width: 38px; height: 38px; }
-  .agent-presence.has-webgl #agentCanvas { display: block; }
-  .agent-presence.has-webgl .agent-orbit, .agent-presence.has-webgl .agent-core { display: none; }
+  #agentCanvas { display: none; width: 56px; height: 56px; }
+  .agent-avatar.has-webgl #agentCanvas { display: block; }
+  .agent-avatar.has-webgl .agent-orbit, .agent-avatar.has-webgl .agent-core { display: none; }
   .agent-core {
     position: relative; width: 23px; height: 23px; border-radius: 8px;
     transform: rotateX(-12deg) rotateY(-22deg); transform-style: preserve-3d;
@@ -210,7 +241,7 @@
   }
   .agent-state { font-weight: 600; letter-spacing: .1px; }
   #cancelChat {
-    display: none; margin-left: auto; border: 1px solid var(--line); border-radius: 9px;
+    display: none; min-height: 44px; margin-left: auto; border: 1px solid var(--line); border-radius: 9px;
     background: var(--surface); color: var(--dim); padding: 6px 10px; font: inherit;
   }
   .agent-presence.is-busy #cancelChat { display: block; }
@@ -227,6 +258,7 @@
   @media (prefers-reduced-motion: reduce) {
     .agent-core, .agent-orbit { animation: none !important; transition: none !important; }
     .typing span { animation: none !important; opacity: .75; }
+    .hero-fallback .ear { transform: none !important; }
   }
 
   /* ── Composer ──────────────────────────────────────── */
@@ -246,9 +278,10 @@
     padding: 9px 0; font-size: 14.5px; outline: none; resize: none;
     max-height: 110px; font-family: inherit; line-height: 1.45;
   }
+  #input:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; border-radius: 4px; }
   #input::placeholder { color: var(--muted); }
   #send {
-    width: 38px; height: 38px; border-radius: 50%; border: none;
+    width: 44px; height: 44px; border-radius: 50%; border: none;
     background: linear-gradient(140deg, #ff7a45, #e44a20);
     color: #fff; display: flex; align-items: center; justify-content: center; flex-shrink: 0;
   }
@@ -291,6 +324,7 @@
   .mem-info.bad { color: var(--err); }
   .mem-row { display: flex; gap: 8px; margin-top: 8px; }
   .mini-btn {
+    min-height: 44px;
     flex: 1; background: var(--surface-2); border: 1px solid var(--line);
     color: var(--text); border-radius: 11px; padding: 10px 8px; font-size: 12px;
     font-weight: 600; text-align: center; display: inline-flex; align-items: center;
@@ -301,7 +335,7 @@
   .mini-btn.danger { color: var(--err); }
   .mini-btn.block { width: 100%; }
   #comboBox, #comboInput, #rulesBox {
-    width: 100%; background: var(--bg-2); border: 1px solid var(--line);
+    min-height: 44px; width: 100%; background: var(--bg-2); border: 1px solid var(--line);
     color: var(--text); border-radius: 11px; padding: 10px 12px; font-size: 13.5px;
     outline: none; font-family: inherit;
   }
@@ -320,7 +354,7 @@
   }
   .picker-tab {
     flex: 1; border: none; background: transparent; color: var(--dim);
-    border-radius: 10px; padding: 10px 8px; font-size: 12.5px; font-weight: 700;
+    min-height: 44px; border-radius: 10px; padding: 10px 8px; font-size: 12.5px; font-weight: 700;
     letter-spacing: 0.2px;
   }
   .picker-tab.active {
@@ -328,7 +362,7 @@
     box-shadow: inset 0 0 0 1px var(--line-2);
   }
   .picker-search {
-    width: 100%; background: var(--bg-2); border: 1px solid var(--line);
+    min-height: 44px; width: 100%; background: var(--bg-2); border: 1px solid var(--line);
     color: var(--text); border-radius: 11px; padding: 10px 12px; font-size: 13.5px;
     outline: none; font-family: inherit; margin-bottom: 4px;
   }
@@ -344,7 +378,7 @@
     min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .combo-item {
-    width: 100%; display: flex; align-items: center; justify-content: space-between;
+    min-height: 48px; width: 100%; display: flex; align-items: center; justify-content: space-between;
     background: var(--surface); border: 1px solid var(--line);
     border-radius: 13px; padding: 12px 14px; margin-top: 8px;
     color: var(--text); font-size: 13.5px; font-weight: 600; text-align: left;
@@ -587,7 +621,10 @@ const modelPickerState = window.ModelPickerState;
 function welcomeHtml() {
   return `
     <div class="welcome">
-      <div class="hero-glow">K</div>
+      <div class="hero-glow" aria-hidden="true">
+        <canvas id="heroCanvas" width="192" height="192"></canvas>
+        <span class="hero-fallback"><i class="ear left"></i><i class="ear right"></i><i class="body"></i><i class="head"></i></span>
+      </div>
       <h2>Selamat datang di Krativex</h2>
       <p>Agent AI lokal di HP kamu, ditenagai mesin <b>9Router</b> yang jalan langsung di dalam app.</p>
       <div class="hero-actions">
@@ -602,6 +639,11 @@ function welcomeHtml() {
       </div>
       <div class="hero-note">Import data.sqlite dari laptop lewat menu untuk langsung pakai combo <b>capek</b>.</div>
     </div>`;
+}
+
+function mountWelcomeCompanion() {
+  const canvas = $("#heroCanvas");
+  if (canvas) window.KrativexCompanion3D?.mount(canvas, () => $("#agentPresence")?.dataset.state || "idle");
 }
 
 msgs.innerHTML = welcomeHtml();
@@ -828,6 +870,7 @@ try {
     }
   }
 } catch (e) { /* riwayat rusak -> mulai bersih */ }
+mountWelcomeCompanion();
 
 function persistMemory() {
   try {
@@ -1167,6 +1210,7 @@ $("#clearHistory").onclick = () => {
   historyArchive = [];
   persistMemory();
   msgs.innerHTML = welcomeHtml();
+  mountWelcomeCompanion();
   updateMemInfo();
 };
 
@@ -1188,7 +1232,10 @@ function esc(s) { const d = document.createElement("div"); d.textContent = s; re
 
 function addMsg(kind, text) {
   const w = msgs.querySelector(".welcome");
-  if (w) w.remove();
+  if (w) {
+    window.KrativexCompanion3D?.unmount(w.querySelector("#heroCanvas"));
+    w.remove();
+  }
   const div = document.createElement("div");
   div.className = "msg " + kind;
   div.innerHTML = esc(text);

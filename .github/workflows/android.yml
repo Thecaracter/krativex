@@ -812,6 +812,11 @@ jobs:
           "$ADB" logcat -d > shots/logcat.txt || true
           echo "=== UI LOG (boot) ==="
           if grep -q "krativex-ui" shots/logcat.txt; then grep "krativex-ui" shots/logcat.txt | tail -12; else echo "(tidak ada log krativex-ui saat boot)"; fi
+          if ! grep -q "companion-3d-renderer=webgl" shots/logcat.txt; then
+            echo "Companion 3D tidak menginisialisasi renderer WebGL pada emulator"
+            grep -E "companion-3d-renderer|WebGL|shader compile|link failed" shots/logcat.txt | tail -40 || true
+            exit 1
+          fi
 
           echo "=== CEK GATEWAY + DASHBOARD 9ROUTER (adb forward) ==="
           "$ADB" forward tcp:20128 tcp:20128

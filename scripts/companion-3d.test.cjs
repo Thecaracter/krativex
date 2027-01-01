@@ -6,7 +6,8 @@ const { getState, poseForState, setState } = require("../ui/companion-3d.js");
 
 test("companion maps chat states to deterministic poses", () => {
   assert.deepEqual(poseForState("idle", 1, false), { moving: false, bob: 0, yaw: 0 });
-  assert.equal(poseForState("composing", 1, false).yaw, -0.12);
+  assert.equal(poseForState("composing", 0, false).yaw, -0.12);
+  assert.notEqual(poseForState("composing", 1, false).yaw, poseForState("composing", 2, false).yaw);
   assert.equal(poseForState("waiting", 0, false).moving, true);
   assert.equal(poseForState("generating", 0, false).moving, true);
   assert.equal(poseForState("success", 1, false).moving, false);
